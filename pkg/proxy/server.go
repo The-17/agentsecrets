@@ -33,6 +33,26 @@ type Server struct {
 	// written by handleRotateSession, so concurrent access must be synchronized.
 	tokenMu      sync.RWMutex
 	SessionToken string
+
+	// healthMu guards HealthToken, the per-instance secret written into the
+	// 0600 PID file and required on /health.
+	healthMu    sync.RWMutex
+	HealthToken string
+}
+
+// HealthTokenHeader is the header a client must present to /health.
+const HealthTokenHeader = "X-AS-Health-Token"
+
+func (s *Server) GetHealthToken() string {
+	s.healthMu.RLock()
+	defer s.healthMu.RUnlock()
+	return s.HealthToken
+}
+
+func (s *Server) SetHealthToken(token string) {
+	s.healthMu.Lock()
+	s.HealthToken = token
+	s.healthMu.Unlock()
 }
 
 // GetSessionToken returns the current session token ("" when unset).
@@ -184,6 +204,13 @@ func runPeriodic(ctx context.Context, interval time.Duration, fn func() error) {
 
 // handleHealth is a simple health check endpoint.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	expected := s.GetHealthToken()
+	presented := r.Header.Get(HealthTokenHeader)
+	if expected == "" || presented == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(presented)) != 1 {
+		writeError(w, http.StatusUnauthorized, "invalid health token")
+		return
+	}
+
 	lastSync, revoked := s.Engine.GetState()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -193,7 +220,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"project":       s.Engine.ProjectID,
 		"last_sync":     lastSync.Format(time.RFC3339),
 		"revoked_count": len(revoked),
-		"revoked_ids":   revoked,
 	})
 }
 
