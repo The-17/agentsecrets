@@ -31,7 +31,8 @@ describe('agent-facing documentation (naive-agent proof)', () => {
       'KEY NAMES',
       'auth_status',
       'never',
-      'confirm',
+      'elicitation',
+      'MCP client',
     ]) {
       assert.ok(SERVER_INSTRUCTIONS.includes(must), must);
     }

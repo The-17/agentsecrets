@@ -68,7 +68,7 @@ This is the boundary: it lives in the server's process environment, which you co
 
 Read tools stay available either way. There is no tool that edits the allowlist, and none that promotes, rolls back, or aborts a rotation — those need your password and belong in the terminal.
 
-Destructive tools additionally need `confirm: true` **and** your say-so in chat. There are no terminal prompts over MCP, so the human confirmation is the safety rail — never let an agent confirm for you.
+Destructive tools additionally require out-of-band human approval through your MCP client. When the agent calls one, the server returns an elicitation request and your client asks you to approve that specific action. The answer comes back through a channel the model cannot write to, so a `confirm: true` argument or a poisoned page cannot approve it for you. Declining, cancelling, or an invalid answer all refuse the call. A fresh approval is required for every destructive call.
 
 ## Running without the CLI (headless, CI, remote agents)
 

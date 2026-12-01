@@ -10,14 +10,15 @@
  * ZodObject. Handlers receive (args, ctx); this bridge uses args only.
  */
 
-import { McpServer } from '@modelcontextprotocol/server';
+import { McpServer, type ServerContext, type InputRequiredResult } from '@modelcontextprotocol/server';
 import { type ZodType } from 'zod';
 import type { CallCtx } from './resolver/index.js';
 import { resolveCallCtx } from './resolver/index.js';
 import type { ContextInput } from './context.js';
 import { fail, type ToolResult } from './resolver/types.js';
 import { sanitize } from './tools/common.js';
-import { allowWrites, refusal, tierOf, tierReport } from './tiers.js';
+import { allowWrites, refusal, tierOf, tierReport, type Tier } from './tiers.js';
+import { approvalRequest, isApproved } from './approval.js';
 import { BRIDGE_VERSION } from './version.js';
 import {
   proxyCall, proxyStatus, proxyCallSchema, proxyStatusSchema, proxyCallDescription, proxyStatusDescription,
@@ -73,7 +74,8 @@ export const SERVER_INSTRUCTIONS =
   'STANDARD FLOW: 1) call auth_status first (reports what is connected and the next step). ' +
   '2) discover names with secrets_list, project_list, workspace_list. ' +
   '3) act (proxy_call and others). ' +
-  'SAFETY: destructive tools need confirm:true AND the human\u2019s explicit approval in chat — never approve yourself, never assume consent. ' +
+  'SAFETY: destructive tools return an elicitation request; the human approves in their MCP client, not in chat. ' +
+  'Never approve on the human\u2019s behalf, never assume consent, and never supply a confirm argument yourself — only the client approval channel counts. ' +
   'There is no tool that returns a secret or token value. If a task seems to require seeing one, stop and ask the human.';
 export const TOOL_NAMES = [
   'proxy_call', 'proxy_status',
@@ -106,9 +108,18 @@ export function createBridgeServer(): McpServer {
   );
 
   const wrap =
-    (handler: Handler) =>
-    async (args: Record<string, unknown>): Promise<ToolResult> => {
+    (handler: Handler, tier: Tier, name: string) =>
+    async (args: Record<string, unknown>, ctx: ServerContext): Promise<ToolResult | InputRequiredResult> => {
       try {
+        // Tier gate first: writes are off by default, so a refused call never
+        // reaches the elicitation gate. Only then does a destructive call ask
+        // for out-of-band human approval through the client's elicitation UI.
+        if (tier !== 'read' && !allowWrites()) {
+          return fail(refusal(name));
+        }
+        if (tier === 'destructive' && !isApproved(ctx)) {
+          return approvalRequest(name);
+        }
         const call = await resolveCallCtx(toContextInput(args ?? {}), process.cwd());
         return await handler(call, args);
       } catch (e) {
@@ -129,16 +140,10 @@ export function createBridgeServer(): McpServer {
   // crash on boot rather than a silent bypass. See tiers.ts.
   const t = (name: string, description: string, inputSchema: { readonly [k: string]: object }, handler: Handler): void => {
     const tier = tierOf(name);
-    const gated: Handler = async (call, args) => {
-      if (tier !== 'read' && !allowWrites()) {
-        return fail(refusal(name));
-      }
-      return handler(call, args);
-    };
     server.registerTool(
       name,
       { description, inputSchema: inputSchema as unknown as Record<string, ZodType> },
-      wrap(gated)
+      wrap(handler, tier, name)
     );
   };
 

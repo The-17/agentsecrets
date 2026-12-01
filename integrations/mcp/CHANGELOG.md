@@ -18,12 +18,12 @@
   transit and never returned or logged. Destructive tier. Promotion, rollback,
   and abort stay human-only: they need the password and belong in the terminal.
 - **`agent_token_rotate`** — rotate a workload token with overlap (routine) or
-  immediate revoke (compromise). Destructive tier; requires `confirm: true`.
-  The new token value is never returned.
+  immediate revoke (compromise). Destructive tier; requires out-of-band human
+  approval through the MCP client. The new token value is never returned.
 
 ### Changed
 
-- **Tool surface is 30** (was 27).
+- **Tool surface is 34** (was 27).
 - **Cloud mode is now gated too.** Previously only the CLI bridge enforced
   tiers; cloud mode talks to the control plane and resolver directly and never
   passes through the CLI. The gate now lives at tool registration, so it covers
@@ -35,5 +35,15 @@
 
 - Tier classification is checked at startup: registering a tool with no tier is
   a crash on boot, not a silent bypass.
+- **Destructive tools require out-of-band human approval.** A `confirm: true`
+  argument is no longer enough: a model supplies it itself, so a poisoned page
+  or tool result could too. The server now returns an MCP elicitation request
+  and the human approves in the client UI. The answer arrives in
+  `ctx.mcpReq.inputResponses`, which the model cannot write to; it is validated
+  against a strict schema and bound to the specific call. Missing, declined,
+  cancelled, or schema-invalid answers all fail closed. The tier gate runs
+  first, so a write-refused call never reaches elicitation. Uses the SDK v2
+  `inputRequired` multi-round-trip pattern, not the deprecated push-style
+  `elicitInput`.
 - No tool edits the allowlist, and no tool promotes, rolls back, or aborts a
   rotation.
