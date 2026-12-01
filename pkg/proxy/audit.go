@@ -371,34 +371,7 @@ func (a *AuditLogger) SyncUnpushedLogs() error {
 			json.Unmarshal([]byte(keysJSON), &e.SecretKeys)
 			json.Unmarshal([]byte(stylesJSON), &e.AuthStyles)
 
-			targetPath := ""
-			if u, err := url.Parse(e.TargetURL); err == nil {
-				targetPath = u.Path
-			}
-
-			mapped := map[string]interface{}{
-				"id":               e.ID,
-				"schema_version":   1,
-				"timestamp":        e.Timestamp.UTC().Format(time.RFC3339Nano),
-				"environment":      e.Environment,
-				"workspace_id":     e.WorkspaceID,
-				"project_id":       e.ProjectID,
-				"agent_id":         e.AgentID,
-				"token_id":         e.TokenID,
-				"identity_level":   e.IdentityLevel,
-				"credential_ref":   strings.Join(e.SecretKeys, ","),
-				"injection_style":  strings.Join(e.AuthStyles, ","),
-				"target_domain":    e.Domain,
-				"target_url":       e.TargetURL,
-				"target_path":      targetPath,
-				"method":           e.Method,
-				"status_code":      e.StatusCode,
-				"duration_ms":      e.DurationMs,
-				"redacted":         e.Redacted,
-				"resolution_path":  e.ResolutionPath,
-				"caller_role":      e.CallerRole,
-			}
-			payload = append(payload, mapped)
+			payload = append(payload, legacyAuditPayload(e))
 			legacyIDs = append(legacyIDs, e.ID)
 		}
 	}
@@ -466,10 +439,6 @@ func (a *AuditLogger) SyncUnpushedLogs() error {
 				identLevel = "anonymous"
 			}
 
-			allowlistSnap := map[string]interface{}{
-				"domains": fe.Snapshot.Workspace.Allowlist,
-			}
-
 			var policyID string
 			if fe.Snapshot.SecretsPolicy != nil {
 				policyID = fe.Snapshot.SecretsPolicy.PolicyVersion
@@ -484,8 +453,6 @@ func (a *AuditLogger) SyncUnpushedLogs() error {
 				}
 			}
 
-			targetURL := "https://" + fe.Event.Domain + fe.Event.Path
-
 			mapped := map[string]interface{}{
 				"id":                 fe.ID,
 				"schema_version":     2,
@@ -499,7 +466,6 @@ func (a *AuditLogger) SyncUnpushedLogs() error {
 				"credential_ref":     fe.Event.KeyName,
 				"injection_style":    fe.Resolution.InjectionStyle,
 				"target_domain":      fe.Event.Domain,
-				"target_url":         targetURL,
 				"target_path":        fe.Event.Path,
 				"method":             fe.Event.Method,
 				"status_code":        fe.Event.StatusCode,
@@ -508,7 +474,6 @@ func (a *AuditLogger) SyncUnpushedLogs() error {
 				"redacted":           fe.Resolution.RedactionTriggered,
 				"redaction_reason":   fe.Resolution.RedactedField,
 				"resolution_path":    "local proxy",
-				"allowlist_snapshot": allowlistSnap,
 				"policy_snapshot_id": policyID,
 				"error":              errorVal,
 			}
@@ -559,6 +524,39 @@ func (a *AuditLogger) SyncUnpushedLogs() error {
 
 // Close drains any queued audit writes, stops the background writer, and closes
 // the underlying database connection. Safe to call multiple times.
+// legacyAuditPayload builds the payload sent to the control plane for a legacy
+// audit row. It deliberately omits the full target URL and any allowlist copy:
+// only the domain and path leave the machine, so query strings and allowlist
+// contents are not retained off-host (F4).
+func legacyAuditPayload(e AuditEvent) map[string]interface{} {
+	targetPath := ""
+	if u, err := url.Parse(e.TargetURL); err == nil {
+		targetPath = u.Path
+	}
+
+	return map[string]interface{}{
+		"id":              e.ID,
+		"schema_version":  1,
+		"timestamp":       e.Timestamp.UTC().Format(time.RFC3339Nano),
+		"environment":     e.Environment,
+		"workspace_id":    e.WorkspaceID,
+		"project_id":      e.ProjectID,
+		"agent_id":        e.AgentID,
+		"token_id":        e.TokenID,
+		"identity_level":  e.IdentityLevel,
+		"credential_ref":  strings.Join(e.SecretKeys, ","),
+		"injection_style": strings.Join(e.AuthStyles, ","),
+		"target_domain":   e.Domain,
+		"target_path":     targetPath,
+		"method":          e.Method,
+		"status_code":     e.StatusCode,
+		"duration_ms":     e.DurationMs,
+		"redacted":        e.Redacted,
+		"resolution_path": e.ResolutionPath,
+		"caller_role":     e.CallerRole,
+	}
+}
+
 func (a *AuditLogger) Close() error {
 	a.closeOnce.Do(func() {
 		if a.closed != nil {
@@ -705,4 +703,3 @@ func LogManagementEvent(method, domain, path, userEmail, workspaceID, projectID,
 
 	return nil
 }
-
