@@ -71,3 +71,18 @@ export function isApproved(ctx: ServerContext): boolean {
   const content = acceptedContent(responses, 'confirm', approvalSchema);
   return content?.approve === true;
 }
+
+/**
+ * True when the human answered the elicitation on this call, whatever the
+ * answer. Distinguishing "not asked yet" from "asked and not approved" is
+ * what stops a decline from re-issuing the request in a retry loop.
+ */
+export function hasApprovalResponse(ctx: ServerContext): boolean {
+  const responses = ctx.mcpReq?.inputResponses;
+  return !!responses && Object.keys(responses).length > 0;
+}
+
+/** Refusal text for a tool whose elicitation was answered without approval. */
+export function denialFor(tool: string): string {
+  return `not approved: "${tool}" was declined, cancelled, or answered with an invalid form. Nothing was changed.`;
+}

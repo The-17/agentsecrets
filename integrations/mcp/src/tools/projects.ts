@@ -174,5 +174,5 @@ export const projectDescriptions = {
     'Rename a project or change its description. WHEN: the human asks to rename or document a project.',
   project_delete:
     'Permanently delete a project and ALL its secrets in every environment. ' +
-    'WHEN: only on the human\u2019s explicit, specific request. Requires confirm:true AND human approval in chat — never infer consent.',
+    'WHEN: only on the human\u2019s explicit, specific request. The human must approve the action in their MCP client — never infer consent.',
 };

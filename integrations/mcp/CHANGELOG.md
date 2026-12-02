@@ -41,8 +41,10 @@
   and the human approves in the client UI. The answer arrives in
   `ctx.mcpReq.inputResponses`, which the model cannot write to; it is validated
   against a strict schema and bound to the specific call. Missing, declined,
-  cancelled, or schema-invalid answers all fail closed. The tier gate runs
-  first, so a write-refused call never reaches elicitation. Uses the SDK v2
+  cancelled, or schema-invalid answers all fail closed. An answered-but-not-
+  approved call returns a single clear refusal instead of re-issuing the
+  prompt, so a client that auto-fulfils cannot loop until max rounds. The tier
+  gate runs first, so a write-refused call never reaches elicitation. Uses the SDK v2
   `inputRequired` multi-round-trip pattern, not the deprecated push-style
   `elicitInput`.
 - No tool edits the allowlist, and no tool promotes, rolls back, or aborts a

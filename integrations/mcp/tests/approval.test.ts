@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ServerContext } from '@modelcontextprotocol/server';
-import { approvalRequest, isApproved } from '../src/approval.js';
+import { approvalRequest, isApproved, hasApprovalResponse, denialFor } from '../src/approval.js';
 
 // The approval gate is the P0 boundary: a `confirm: true` argument is not
 // proof of human consent, because a model supplies it itself. Only an answer
@@ -85,4 +85,22 @@ test('isApproved ignores a model-supplied confirm argument', () => {
   const ctx = ctxWith(undefined);
   (ctx as unknown as { arguments: unknown }).arguments = { confirm: true };
   assert.equal(isApproved(ctx), false);
+});
+
+test('hasApprovalResponse separates "not asked" from "answered, not approved"', () => {
+  assert.equal(hasApprovalResponse(ctxWith(undefined)), false);
+  assert.equal(hasApprovalResponse(ctxWith({})), false);
+  // Any answer, including a decline or a schema-invalid one, counts as an
+  // answer so the handler refuses once instead of re-issuing the request.
+  assert.equal(hasApprovalResponse(ctxWith({ confirm: { action: 'decline' } })), true);
+  assert.equal(hasApprovalResponse(ctxWith({ confirm: { action: 'cancel' } })), true);
+  assert.equal(hasApprovalResponse(ctxWith({ confirm: { action: 'accept', content: { approve: false } } })), true);
+  assert.equal(hasApprovalResponse(ctxWith({ confirm: { action: 'accept', content: { approve: 'yes' } } })), true);
+});
+
+test('denialFor names the tool and says nothing changed', () => {
+  const msg = denialFor('secrets_delete');
+  assert.match(msg, /secrets_delete/);
+  assert.match(msg, /not approved/);
+  assert.match(msg, /Nothing was changed/);
 });

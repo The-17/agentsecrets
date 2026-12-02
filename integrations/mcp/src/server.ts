@@ -18,7 +18,7 @@ import type { ContextInput } from './context.js';
 import { fail, type ToolResult } from './resolver/types.js';
 import { sanitize } from './tools/common.js';
 import { allowWrites, refusal, tierOf, tierReport, type Tier } from './tiers.js';
-import { approvalRequest, isApproved } from './approval.js';
+import { approvalRequest, isApproved, hasApprovalResponse, denialFor } from './approval.js';
 import { BRIDGE_VERSION } from './version.js';
 import {
   proxyCall, proxyStatus, proxyCallSchema, proxyStatusSchema, proxyCallDescription, proxyStatusDescription,
@@ -118,6 +118,12 @@ export function createBridgeServer(): McpServer {
           return fail(refusal(name));
         }
         if (tier === 'destructive' && !isApproved(ctx)) {
+          // The first call has no answer yet, so ask. On the retried call an
+          // answer exists but is not approval: refuse once, never re-issue,
+          // otherwise a client that auto-fulfils loops until maxRounds.
+          if (hasApprovalResponse(ctx)) {
+            return fail(denialFor(name));
+          }
           return approvalRequest(name);
         }
         const call = await resolveCallCtx(toContextInput(args ?? {}), process.cwd());

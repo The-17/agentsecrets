@@ -50,7 +50,7 @@ describe('agent-facing documentation (naive-agent proof)', () => {
   it('destructive tools demand human approval in their own text', () => {
     for (const name of ['secrets_delete', 'project_delete', 'agent_delete']) {
       const d = TOOL_DESCRIPTIONS[name] as string;
-      assert.ok(d.includes('confirm:true') || d.includes('confirm'), `${name}: missing confirm`);
+      assert.ok(/MCP client/i.test(d), `${name}: missing client-approval rule`);
       assert.ok(/human/i.test(d), `${name}: missing human-approval rule`);
     }
   });

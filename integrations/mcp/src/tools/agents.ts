@@ -271,14 +271,14 @@ export const agentDescriptions = {
     'Token values are NEVER shown. WHEN: the human asks what automatons exist, or you need an agent name for token_issue. Prefer auth_use_identity for guided setup.',
   agent_delete:
     'Revoke every token of an agent identity and delete the identity itself. ' +
-    'WHEN: only on the human\u2019s explicit request (e.g. decommissioning a bot). Requires confirm:true AND human approval — this kills a live credential.',
+    'WHEN: only on the human\u2019s explicit request (e.g. decommissioning a bot). The human must approve the action in their MCP client — this kills a live credential.',
   agent_token_issue:
     'Mint a new credential (token) for an agent identity AND pin it as this workspace\u2019s bridge identity. ' +
     'The value goes straight into secure storage and is NEVER displayed — not even to you. ' +
     'WHEN: setting up headless access, or auth_use_identity directed you here. Prefer auth_use_identity for the guided flow.',
   agent_token_rotate:
     'Rotate a workload token for an agent identity: new value with overlap (routine) or immediate revoke (compromise). ' +
-    'WHEN: a token leaked (compromise) or on a routine cadence. Requires confirm:true AND the human\u2019s auth. ' +
+    'WHEN: a token leaked (compromise) or on a routine cadence. The human must approve the action in their MCP client. ' +
     'The new token value is NEVER returned — the human gets it from the terminal. ' +
     'This mints a durable credential, so it is refused unless a human enabled writes in the MCP client configuration.',
 };

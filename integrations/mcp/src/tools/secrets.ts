@@ -362,7 +362,7 @@ export const secretsDescriptions = {
     'Ask the human to delete the message containing the raw value afterwards.',
   secrets_delete:
     'Permanently delete a secret key everywhere (cloud and local files). ' +
-    'WHEN: the human explicitly asks to remove a credential. Requires confirm:true AND the human\u2019s explicit approval in chat — never call this on your own initiative.',
+    'WHEN: the human explicitly asks to remove a credential. The human must approve the action in their MCP client — never call this on your own initiative.',
   secrets_pull:
     'Download the project\u2019s secrets into its local .env file (a KEY=VALUE text file, owner-only permissions). ' +
     'WHEN: local files are missing or outdated and code needs to run. ' +
