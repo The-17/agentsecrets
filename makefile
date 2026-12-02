@@ -2,7 +2,7 @@
 
 # Variables
 BINARY_NAME=agentsecrets
-VERSION?=3.3.7
+VERSION?=3.4.0
 BUILD_DIR=bin
 GO=go
 GOFMT=gofmt

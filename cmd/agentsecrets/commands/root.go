@@ -19,7 +19,7 @@ import (
 )
 
 // Version is set at build time via ldflags
-var Version = "3.3.7"
+var Version = "3.4.0"
 
 // rootCmd is the base command when called without any subcommands
 var rootCmd = &cobra.Command{
