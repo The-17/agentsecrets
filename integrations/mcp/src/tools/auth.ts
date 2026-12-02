@@ -16,7 +16,7 @@ import type { CallCtx } from '../resolver/index.js';
 import { callControl, resolverBaseUrl } from '../resolver/index.js';
 import { resolveServer } from '../auth/cliFiles.js';
 import { fail, ok, type ToolResult } from '../resolver/types.js';
-import { withContext } from './common.js';
+import { sanitize, withContext } from './common.js';
 import { needJwt } from '../resolver/guards.js';
 import { tierReport } from '../tiers.js';
 import { loadSession, saveSession } from '../auth/session.js';
@@ -31,9 +31,11 @@ export const authLoginSchema = z.object({
 });
 export type AuthLoginArgs = z.infer<typeof authLoginSchema>;
 
-export const authLogoutSchema = z.object({
-  revoke: z.boolean().default(true).describe('Also revoke pinned bridge tokens server-side (best-effort, needs login)'),
-});
+// Revocation is not model-controlled. A `revoke:false` choice would wipe the
+// local session while leaving live tokens server-side that the user can no
+// longer see or manage, which is exactly the orphaned-credential state logout
+// exists to prevent. Every logout revokes what it can, or refuses.
+export const authLogoutSchema = z.object({});
 export type AuthLogoutArgs = z.infer<typeof authLogoutSchema>;
 
 export const authUseIdentitySchema = z.object({
@@ -148,40 +150,52 @@ function tokenFileInstructions(reason?: string): Record<string, unknown> {
   };
 }
 
-export async function authLogout(call: CallCtx, args: AuthLogoutArgs): Promise<ToolResult> {
-  const revoke = args.revoke ?? true;
+export async function authLogout(call: CallCtx, _args: AuthLogoutArgs): Promise<ToolResult> {
   const session = loadSession();
   const revoked: string[] = [];
-  if (revoke && call.creds.token && call.creds.tokenKind === 'jwt') {
+  const failures: string[] = [];
+
+  if (call.creds.token && call.creds.tokenKind === 'jwt') {
     const ctl = callControl(call);
     for (const [wsId, pin] of Object.entries(session.identities)) {
+      let tokens: Array<Record<string, unknown>>;
       try {
-        const tokens = (await ctl.get('agents.token_list', {
+        tokens = (await ctl.get('agents.token_list', {
           workspace_id: wsId,
           registration_id: pin.registration_id,
         })) as Array<Record<string, unknown>>;
-        for (const t of tokens ?? []) {
-          if (t['status'] === 'active' && t['label'] === pin.label && typeof t['id'] === 'string') {
-            await ctl.del('agents.token_revoke', {
-              workspace_id: wsId,
-              registration_id: pin.registration_id,
-              token_id: t['id'],
-            });
-            revoked.push(`${pin.agent_name}:${String(t['id'])}`);
-          }
+      } catch (e) {
+        failures.push(`${wsId}: list failed: ${sanitize(e instanceof Error ? e.message : String(e))}`);
+        continue;
+      }
+      for (const t of tokens ?? []) {
+        if (t['status'] !== 'active' || t['label'] !== pin.label || typeof t['id'] !== 'string') continue;
+        const tokenId = String(t['id']);
+        try {
+          await ctl.del('agents.token_revoke', {
+            workspace_id: wsId,
+            registration_id: pin.registration_id,
+            token_id: tokenId,
+          });
+          revoked.push(`${pin.agent_name}:${tokenId}`);
+        } catch (e) {
+          failures.push(`${pin.agent_name}:${tokenId}: ${sanitize(e instanceof Error ? e.message : String(e))}`);
         }
-      } catch {
-        /* best effort per identity */
       }
     }
   }
+
+  // Fail closed: never wipe the local session while a pinned token is still
+  // live server-side. The session stays so the user can retry revocation.
+  if (failures.length > 0) {
+    return fail(`Logout did not complete. Pinned tokens could not be revoked: ${failures.join('; ')}. The local session was left intact so you can retry.`);
+  }
+
   saveSession({ oauth: null, identities: {}, defaults: { workspace_id: null, project_id: null, project_name: null } });
   return ok({
     status: 'logged_out',
     revoked_bridge_tokens: revoked,
-    note: revoke
-      ? 'Session wiped; bridge-issued tokens revoked where the login permitted.'
-      : 'Session wiped locally; pinned tokens left valid server-side (revoke via control plane if needed).',
+    note: 'Session wiped; every pinned bridge token was revoked where a login was available.',
   });
 }
 
@@ -273,7 +287,8 @@ export const authDescriptions = {
     'Connect with zero pre-configuration. Returns a web URL for the HUMAN to open and approve (you cannot approve it yourself — present the URL and wait), ' +
     'or terminal instructions when browser login is unavailable. WHEN: auth_status says nothing is connected.',
   auth_logout:
-    'Disconnect: wipes stored logins and revokes bridge-issued credentials server-side by default. ' +
+    'Disconnect: revokes every bridge-issued credential server-side, then wipes stored logins. ' +
+    'If any token cannot be revoked, the session is left intact and the call fails so no credential is orphaned. Takes no inputs. ' +
     'WHEN: the human says to disconnect, or before handing a machine to someone else.',
   auth_use_identity:
     'Choose which agent identity this server acts as in a workspace: shows candidates with their exact scope, ' +
