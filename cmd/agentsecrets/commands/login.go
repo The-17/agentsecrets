@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/charmbracelet/huh"
 	"github.com/spf13/cobra"
@@ -78,6 +79,13 @@ func performLogin() error {
 	if err := ui.Spinner("Logging in...", func() error {
 		return app.Auth().PerformLogin(email, password, nil, nil)
 	}); err != nil {
+		if headline, suggestions, ok := opaqueLoginGuidance(err); ok {
+			ui.Error(headline)
+			for _, s := range suggestions {
+				ui.Info(s)
+			}
+			return nil
+		}
 		ui.ErrorWithSuggestions(
 			fmt.Errorf("Login failed: %w", err),
 			"Double check your email spelling and password.",
@@ -90,4 +98,24 @@ func performLogin() error {
 	fmt.Println()
 	ui.Success("Logged in successfully!")
 	return nil
+}
+
+// opaqueLoginGuidance recognizes the server refusing password sign-in for an
+// OPAQUE-enrolled account. This version of the CLI has no OPAQUE client, so the
+// account genuinely cannot sign in here. Saying that plainly, with the way
+// forward, is the fix for the generic [ERR-999] this used to produce. We do not
+// add a password fallback: that would defeat the point of OPAQUE enrollment.
+func opaqueLoginGuidance(err error) (headline string, suggestions []string, ok bool) {
+	if err == nil {
+		return "", nil, false
+	}
+	msg := strings.ToLower(err.Error())
+	if !strings.Contains(msg, "password login is disabled") && !strings.Contains(msg, "use opaque login") {
+		return "", nil, false
+	}
+	return "This account signs in with OPAQUE, which this version of the CLI does not support.", []string{
+		"The server refused password sign-in for this account on purpose. Your password was not accepted.",
+		"Sign in with an account that has not enrolled in OPAQUE, or run 'agentsecrets init' to create a new account.",
+		"OPAQUE sign-in is available in the next major version of the CLI.",
+	}, true
 }
