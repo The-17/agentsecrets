@@ -25,14 +25,23 @@ func PIDFilePath() (string, error) {
 	return filepath.Join(home, ".agentsecrets", "proxy.pid"), nil
 }
 
-// WritePIDFile writes the current PID and start time to the PID file.
-func WritePIDFile(port int) error {
+// WritePIDFile writes the current PID, start time, port, and a fresh instance
+// health token to the PID file. The token lets a client prove it is talking to
+// the proxy instance named by the file before sending any session material.
+func WritePIDFile(port int) (string, error) {
+	token, err := GenerateSessionToken()
+	if err != nil {
+		return "", err
+	}
 	path, err := PIDFilePath()
 	if err != nil {
-		return err
+		return "", err
 	}
-	data := fmt.Sprintf("%d\n%d\n%d", os.Getpid(), time.Now().Unix(), port)
-	return os.WriteFile(path, []byte(data), 0600)
+	data := fmt.Sprintf("%d\n%d\n%d\n%s", os.Getpid(), time.Now().Unix(), port, token)
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		return "", err
+	}
+	return token, nil
 }
 
 // RemovePIDFile cleans up the PID file on shutdown.
@@ -45,32 +54,35 @@ func RemovePIDFile() {
 }
 
 // ReadPIDFile reads the PID, start time, and port from the PID file.
-func ReadPIDFile() (pid int, startTime time.Time, port int, err error) {
+func ReadPIDFile() (pid int, startTime time.Time, port int, healthToken string, err error) {
 	path, err := PIDFilePath()
 	if err != nil {
-		return 0, time.Time{}, 0, err
+		return 0, time.Time{}, 0, "", err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0, time.Time{}, 0, err
+		return 0, time.Time{}, 0, "", err
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	if len(lines) < 3 {
-		return 0, time.Time{}, 0, fmt.Errorf("invalid PID file format")
+		return 0, time.Time{}, 0, "", fmt.Errorf("invalid PID file format")
+	}
+	if len(lines) >= 4 {
+		healthToken = strings.TrimSpace(lines[3])
 	}
 	pid, err = strconv.Atoi(lines[0])
 	if err != nil {
-		return 0, time.Time{}, 0, fmt.Errorf("invalid PID: %w", err)
+		return 0, time.Time{}, 0, "", fmt.Errorf("invalid PID: %w", err)
 	}
 	ts, err := strconv.ParseInt(lines[1], 10, 64)
 	if err != nil {
-		return 0, time.Time{}, 0, fmt.Errorf("invalid timestamp: %w", err)
+		return 0, time.Time{}, 0, "", fmt.Errorf("invalid timestamp: %w", err)
 	}
 	port, err = strconv.Atoi(lines[2])
 	if err != nil {
-		return 0, time.Time{}, 0, fmt.Errorf("invalid port: %w", err)
+		return 0, time.Time{}, 0, "", fmt.Errorf("invalid port: %w", err)
 	}
-	return pid, time.Unix(ts, 0), port, nil
+	return pid, time.Unix(ts, 0), port, healthToken, nil
 }
 
 // IsProxyRunning checks if a proxy process is alive AND responsive.
@@ -82,7 +94,7 @@ func ReadPIDFile() (pid int, startTime time.Time, port int, err error) {
 func IsProxyRunning() (pid int, port int, running bool) {
 	var err error
 	var startTime time.Time
-	pid, startTime, port, err = ReadPIDFile()
+	pid, startTime, port, healthToken, err := ReadPIDFile()
 	if err != nil {
 		return 0, 0, false
 	}
@@ -91,23 +103,27 @@ func IsProxyRunning() (pid int, port int, running bool) {
 	if !IsProcessAlive(pid) {
 		return 0, 0, false
 	}
-
-	// 1. Authoritative check: probe HTTP /health endpoint with 500ms timeout
-	healthClient := &http.Client{Timeout: 500 * time.Millisecond}
-	resp, err := healthClient.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
-	if err == nil {
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
-			return pid, port, true
-		}
+	if healthToken == "" {
+		return 0, 0, false
 	}
 
-	// 2. Fallback check: TCP dial with 500ms timeout
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 500*time.Millisecond)
+	// The health endpoint requires the instance token from the 0600 PID file.
+	// A planted listener that merely answers HTTP 200 can no longer impersonate
+	// the proxy. There is deliberately no TCP-dial fallback.
+	healthClient := &http.Client{Timeout: 500 * time.Millisecond}
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/health", port), nil)
 	if err != nil {
 		return 0, 0, false
 	}
-	conn.Close()
+	req.Header.Set(HealthTokenHeader, healthToken)
+	resp, err := healthClient.Do(req)
+	if err != nil {
+		return 0, 0, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, 0, false
+	}
 	return pid, port, true
 }
 
@@ -146,9 +162,7 @@ func StartTransientProxy() (int, func(), error) {
 	server := NewServer(port, engine)
 	server.SetSessionToken(sessionToken)
 
-	httpServer := &http.Server{
-		Handler: server.mux,
-	}
+	httpServer := newProxyHTTPServer(server.mux)
 
 	go func() {
 		_ = httpServer.Serve(listener)

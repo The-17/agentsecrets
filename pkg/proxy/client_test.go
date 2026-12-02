@@ -11,12 +11,13 @@ import (
 
 func TestPIDFileRoundtrip(t *testing.T) {
 	testPort := 9999
-	if err := WritePIDFile(testPort); err != nil {
+	token, err := WritePIDFile(testPort)
+	if err != nil {
 		t.Fatalf("WritePIDFile failed: %v", err)
 	}
 	defer RemovePIDFile()
 
-	pid, _, port, err := ReadPIDFile()
+	pid, _, port, gotToken, err := ReadPIDFile()
 	if err != nil {
 		t.Fatalf("ReadPIDFile failed: %v", err)
 	}
@@ -26,6 +27,9 @@ func TestPIDFileRoundtrip(t *testing.T) {
 	}
 	if port != testPort {
 		t.Errorf("expected port %d, got %d", testPort, port)
+	}
+	if gotToken != token || token == "" {
+		t.Errorf("health token = %q, want %q", gotToken, token)
 	}
 }
 
@@ -42,34 +46,52 @@ func TestIsProcessAliveNonExistent(t *testing.T) {
 	}
 }
 
-func TestIsProxyRunningWithMockServer(t *testing.T) {
-	// Start an HTTP test server that responds on /health
+// healthMux serves /health and answers 200 only when the caller presents
+// wantToken.
+func healthMux(wantToken string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(HealthTokenHeader) != wantToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
+	return mux
+}
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+// startHealthListener binds a listener that answers /health only for wantToken
+// and returns its port.
+func startHealthListener(t *testing.T, wantToken string) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("failed to listen on loopback: %v", err)
 	}
-	defer listener.Close()
-
-	port := listener.Addr().(*net.TCPAddr).Port
-
-	ts := &httptest.Server{
-		Listener: listener,
-		Config:   &http.Server{Handler: mux},
-	}
+	ts := &httptest.Server{Listener: ln, Config: &http.Server{Handler: healthMux(wantToken)}}
 	ts.Start()
-	defer ts.Close()
+	t.Cleanup(ts.Close)
+	return ln.Addr().(*net.TCPAddr).Port
+}
 
-	if err := WritePIDFile(port); err != nil {
+func TestIsProxyRunningWithMockServer(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to listen on loopback: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	token, err := WritePIDFile(port)
+	if err != nil {
 		t.Fatalf("WritePIDFile failed: %v", err)
 	}
 	defer RemovePIDFile()
+
+	ts := &httptest.Server{Listener: ln, Config: &http.Server{Handler: healthMux(token)}}
+	ts.Start()
+	defer ts.Close()
 
 	pid, gotPort, running := IsProxyRunning()
 	if !running {
@@ -83,10 +105,25 @@ func TestIsProxyRunningWithMockServer(t *testing.T) {
 	}
 }
 
+// TestIsProxyRunningRejectsUnauthenticatedListener is the F7 regression. A
+// listener that squats the proxy port and answers 200 OK without the instance
+// token must not be accepted, and there is no TCP-dial fallback that would.
+func TestIsProxyRunningRejectsUnauthenticatedListener(t *testing.T) {
+	port := startHealthListener(t, "the-real-token")
+	if _, err := WritePIDFile(port); err != nil {
+		t.Fatalf("WritePIDFile failed: %v", err)
+	}
+	defer RemovePIDFile()
+
+	if _, _, running := IsProxyRunning(); running {
+		t.Fatal("a planted listener without the instance token was accepted as the proxy")
+	}
+}
+
 func TestIsProxyRunningNonDestructiveOnFailure(t *testing.T) {
 	// Write a PID file with a port that is NOT listening
 	fakePort := 54321
-	if err := WritePIDFile(fakePort); err != nil {
+	if _, err := WritePIDFile(fakePort); err != nil {
 		t.Fatalf("WritePIDFile failed: %v", err)
 	}
 	defer RemovePIDFile()

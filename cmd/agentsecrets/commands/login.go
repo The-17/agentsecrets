@@ -70,7 +70,7 @@ func performLogin() error {
 	)
 
 	if err := form.Run(); err != nil {
-		return nil
+		return errAuthNotCompleted()
 	}
 
 	fmt.Println()
@@ -78,13 +78,13 @@ func performLogin() error {
 	if err := ui.Spinner("Logging in...", func() error {
 		return app.Auth().PerformLogin(email, password, nil, nil)
 	}); err != nil {
-		ui.ErrorWithSuggestions(
-			fmt.Errorf("Login failed: %w", err),
+		return renderAuthFailure(
+			"Login failed",
+			err,
 			"Double check your email spelling and password.",
 			"If you don't have an account, run 'agentsecrets init' to sign up.",
 			"Verify that the AgentSecrets API endpoint is accessible from your network.",
 		)
-		return nil
 	}
 
 	fmt.Println()

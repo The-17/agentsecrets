@@ -33,6 +33,26 @@ type Server struct {
 	// written by handleRotateSession, so concurrent access must be synchronized.
 	tokenMu      sync.RWMutex
 	SessionToken string
+
+	// healthMu guards HealthToken, the per-instance secret written into the
+	// 0600 PID file and required on /health.
+	healthMu    sync.RWMutex
+	HealthToken string
+}
+
+// HealthTokenHeader is the header a client must present to /health.
+const HealthTokenHeader = "X-AS-Health-Token"
+
+func (s *Server) GetHealthToken() string {
+	s.healthMu.RLock()
+	defer s.healthMu.RUnlock()
+	return s.HealthToken
+}
+
+func (s *Server) SetHealthToken(token string) {
+	s.healthMu.Lock()
+	s.HealthToken = token
+	s.healthMu.Unlock()
 }
 
 // GetSessionToken returns the current session token ("" when unset).
@@ -101,6 +121,18 @@ func (s *Server) validateSession(next http.HandlerFunc) http.HandlerFunc {
 // a graceful shutdown: it stops accepting new connections, drains in-flight
 // requests within a bounded window, and waits for background workers to exit
 // before returning.
+// newProxyHTTPServer builds both the persistent proxy server and the transient
+// approval server. Without these limits a local client could hold a connection
+// open by trickling headers or a body forever.
+func newProxyHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       5 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
+	}
+}
+
 func (s *Server) Start(ctx context.Context) error {
 	addr := fmt.Sprintf("127.0.0.1:%d", s.Port)
 
@@ -129,7 +161,7 @@ func (s *Server) Start(ctx context.Context) error {
 		return err
 	}
 
-	httpServer := &http.Server{Handler: s.mux}
+	httpServer := newProxyHTTPServer(s.mux)
 	errCh := make(chan error, 1)
 	go func() {
 		// Serve returns ErrServerClosed after a graceful Shutdown; that path is
@@ -172,6 +204,13 @@ func runPeriodic(ctx context.Context, interval time.Duration, fn func() error) {
 
 // handleHealth is a simple health check endpoint.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	expected := s.GetHealthToken()
+	presented := r.Header.Get(HealthTokenHeader)
+	if expected == "" || presented == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(presented)) != 1 {
+		writeError(w, http.StatusUnauthorized, "invalid health token")
+		return
+	}
+
 	lastSync, revoked := s.Engine.GetState()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -181,7 +220,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"project":       s.Engine.ProjectID,
 		"last_sync":     lastSync.Format(time.RFC3339),
 		"revoked_count": len(revoked),
-		"revoked_ids":   revoked,
 	})
 }
 
@@ -501,9 +539,9 @@ func (s *Server) handleRotateSession(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(map[string]string{
-		"status":     "ok",
-		"message":    "session token rotated successfully",
-		"new_token":  newToken,
+		"status":    "ok",
+		"message":   "session token rotated successfully",
+		"new_token": newToken,
 	})
 }
 

@@ -151,6 +151,13 @@ func runInit(cmd *cobra.Command, args []string) error {
 			}
 		}
 
+		// Never build a project on top of an account step that did not produce a
+		// session. A signup or login helper that swallows its error used to fall
+		// through to project setup, leaving a project with no account behind it.
+		if !config.IsAuthenticated() {
+			return errAuthNotCompleted()
+		}
+
 		fmt.Println() // Spacer before project setup
 	} else {
 		// Subsequent runs: use global default
@@ -286,7 +293,7 @@ func runSignup() error {
 	)
 
 	if err := form.Run(); err != nil {
-		return nil // User cancelled
+		return errAuthNotCompleted() // User cancelled, account not created
 	}
 
 	fmt.Println()
@@ -300,13 +307,13 @@ func runSignup() error {
 			Password:  password,
 		})
 	}); err != nil {
-		ui.ErrorWithSuggestions(
-			fmt.Errorf("Signup failed: %w", err),
+		return renderAuthFailure(
+			"Signup failed",
+			err,
 			"If you already have an account, run 'agentsecrets login' instead.",
 			"Check your email syntax and ensure you are not already registered.",
 			"Verify your network connection to the AgentSecrets service.",
 		)
-		return nil
 	}
 
 	ui.Success("Account created and logged in!")
