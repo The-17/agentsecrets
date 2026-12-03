@@ -103,6 +103,14 @@ func verifyPasswordLocally() error {
 	fmt.Println() // newline after hidden input
 	password := string(passwordBytes)
 
+	return checkLocalPassword(password)
+}
+
+// checkLocalPassword is the decision part of verifyPasswordLocally, separated
+// from the terminal prompt so the error classification is testable. A wrong
+// password is an authorization failure with a known remedy, never the generic
+// "unexpected error" bucket.
+func checkLocalPassword(password string) error {
 	ok, err := auth.VerifyPasswordLocally(password)
 	if err != nil {
 		return errors.New(errors.ErrUnauthorized, "local password verification is unavailable",
@@ -112,7 +120,6 @@ func verifyPasswordLocally() error {
 		return errors.New(errors.ErrUnauthorized, "incorrect password",
 			fmt.Errorf("the password must match the one you signed in with on this machine"))
 	}
-
 	return nil
 }
 
