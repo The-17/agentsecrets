@@ -81,6 +81,12 @@ type GlobalConfig struct {
 	// cleared, so a later run can finish or discard the rotation explicitly.
 	PendingRecoveryEnvelope string `json:"pending_recovery_envelope,omitempty"`
 	PendingRecoveryVersion  int    `json:"pending_recovery_version,omitempty"`
+	// AccountDeactivated records that this account was deactivated from this
+	// machine. It survives logout so a later failed login can explain that
+	// logging in cannot reactivate the account. The server remains
+	// authoritative: this marker only powers guidance, it never bypasses the
+	// server's own deactivation check.
+	AccountDeactivated bool `json:"account_deactivated,omitempty"`
 }
 
 // GetWorkspacesSyncedAt returns when the workspace cache was last reconciled
@@ -676,6 +682,24 @@ func ClearPendingRecovery() error {
 	return SetPendingRecovery("", 0)
 }
 
+// SetAccountDeactivated records that this account was deactivated from this
+// machine. It survives logout so a later login can explain the way back.
+func SetAccountDeactivated(deactivated bool) error {
+	c, _ := LoadGlobalConfig()
+	if c == nil {
+		c = &GlobalConfig{}
+	}
+	c.AccountDeactivated = deactivated
+	return SaveGlobalConfig(c)
+}
+
+// IsAccountDeactivated reports whether this machine deactivated the account.
+// This is guidance only; the server still decides whether login is allowed.
+func IsAccountDeactivated() bool {
+	c, err := LoadGlobalConfig()
+	return err == nil && c != nil && c.AccountDeactivated
+}
+
 // GetPendingEmail returns the address of an unconfirmed email change.
 func GetPendingEmail() string {
 	c, err := LoadGlobalConfig()
@@ -710,6 +734,9 @@ func SetEmail(email string) error {
 	if c.PendingEmail == email {
 		c.PendingEmail = ""
 	}
+	// A successful login means the server accepted this account, so any local
+	// deactivation hint is stale.
+	c.AccountDeactivated = false
 	return SaveGlobalConfig(c)
 }
 

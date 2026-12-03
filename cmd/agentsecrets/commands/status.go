@@ -38,6 +38,9 @@ var statusCmd = &cobra.Command{
 		if isAuthenticated {
 			email := config.GetEmail()
 			ui.StatusRow("Logged in as:", email)
+			if config.IsAccountDeactivated() {
+				ui.Warning("This account was deactivated on this machine. Run 'agentsecrets profile reactivate' with the emailed code to restore login.")
+			}
 
 			// Token Health
 			tokens, _ := config.LoadTokens()

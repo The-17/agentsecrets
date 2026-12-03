@@ -325,9 +325,19 @@ func loginWithCreds(email, password string) error {
 	}); err != nil {
 		// Keep the specific hints but fail the process. Logging in is what every
 		// later command depends on, so exiting 0 here hides a dead session.
-		return renderAuthFailure("Login failed", err,
+		suggestions := []string{
 			"Double check your email spelling and password.",
-			"If you don't have an account, run 'agentsecrets init' to sign up.")
+			"If you don't have an account, run 'agentsecrets init' to sign up.",
+		}
+		if config.IsAccountDeactivated() {
+			// The server still decides whether login is allowed. The local
+			// marker only explains what a deactivation refusal means and how
+			// to undo it, so it cannot go stale and lock out an account that
+			// was reactivated elsewhere.
+			suggestions = append(suggestions,
+				"This account was deactivated from this machine. Logging in cannot reactivate it; run 'agentsecrets profile reactivate' with the emailed code.")
+		}
+		return renderAuthFailure("Login failed", err, suggestions...)
 	}
 
 	// Migrate legacy (password-only) accounts to OPAQUE after a successful

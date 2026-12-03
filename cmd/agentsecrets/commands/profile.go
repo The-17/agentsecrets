@@ -226,6 +226,9 @@ var profileDeactivateCmd = &cobra.Command{
 			return err
 		}
 		ui.Success("Account deactivated. Run 'agentsecrets profile reactivate' with the emailed code to restore login.")
+		if err := config.SetAccountDeactivated(true); err != nil {
+			return fmt.Errorf("account deactivated but the local hint could not be saved: %w", err)
+		}
 		if err := config.ClearSession(); err != nil {
 			return fmt.Errorf("account deactivated but session could not be cleared: %w", err)
 		}
@@ -265,8 +268,7 @@ the account address and uses it to restore login. It works while signed out.`,
 		if err := ui.Spinner("Sending reactivation code...", func() error {
 			return app.Auth().RequestReactivation(email)
 		}); err != nil {
-			ui.Error(err.Error())
-			return nil
+			return err
 		}
 		ui.Success("If that account is deactivated, a code is on its way.")
 
@@ -289,8 +291,10 @@ the account address and uses it to restore login. It works while signed out.`,
 		if err := ui.Spinner("Reactivating account...", func() error {
 			return app.Auth().ConfirmReactivation(email, otp)
 		}); err != nil {
-			ui.Error(err.Error())
-			return nil
+			return err
+		}
+		if err := config.SetAccountDeactivated(false); err != nil {
+			return fmt.Errorf("account reactivated but the local hint could not be cleared: %w", err)
 		}
 		ui.Success("Account reactivated. Sign in again with 'agentsecrets login'.")
 		return nil
