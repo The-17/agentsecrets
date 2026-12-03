@@ -17,13 +17,35 @@ result = AgentSecretsClient().call(
 )
 ```
 
-## Cloud mode without a local machine
+## Mode settings
 
-Set the mode once. The SDK reads the same setting the CLI writes:
+Set the mode once in the project. The SDK reads these files in order:
+
+1. `AGENTSECRETS_SETTINGS_FILE`, for a mounted container config
+2. `.agentsecrets/settings.json` in the working directory
+3. `agentsecrets.json` in the working directory
+4. `~/.agentsecrets/config.json`, the file the CLI writes
 
 ```json
-// ~/.agentsecrets/config.json
-{"default_mode": "cloud"}
+// .agentsecrets/settings.json
+{
+  "mode": "cloud",
+  "environment": "production",
+  "token_file": "/run/secrets/agentsecrets-token"
+}
+```
+
+`mode` may be `local` or `cloud`. Local mode uses the installed helper binary.
+Cloud mode uses a workload token. Constructor arguments and environment
+variables override the file. There is no fallback between modes.
+
+## Cloud mode without a local machine
+
+A committed project setting plus a mounted token file is enough:
+
+```json
+// .agentsecrets/settings.json
+{"mode": "cloud"}
 ```
 
 Provide a workload token with `AGENTSECRETS_TOKEN` or

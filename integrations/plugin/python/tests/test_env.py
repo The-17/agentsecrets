@@ -12,6 +12,7 @@ from agentsecrets_plugin.env import (
     NEVER_FORWARD,
     build_child_env,
     find_binary,
+    read_settings,
     read_settings_mode,
     read_token,
     resolve_mode,
@@ -82,6 +83,70 @@ class SettingsTests(unittest.TestCase):
             self._write(settings, {"default_mode": "sideways"})
             with self.assertRaises(ConfigurationError):
                 read_settings_mode(str(settings))
+
+    def test_project_settings_are_discovered_before_global(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}, clear=True), mock.patch(
+            "agentsecrets_plugin.env.Path.cwd", return_value=Path(tmp)
+        ), mock.patch("agentsecrets_plugin.env.Path.home", return_value=Path("/no/home")), mock.patch(
+            "agentsecrets_plugin.env.shutil.which", return_value=None
+        ):
+            project = Path(tmp) / ".agentsecrets" / "settings.json"
+            project.parent.mkdir(parents=True)
+            self._write(project, {"mode": "cloud"})
+            config = resolve_mode(token="workload-token")
+            self.assertEqual(settings_path(), project)
+        self.assertEqual(config.mode, "cloud")
+
+    def test_agentsecrets_json_is_also_discovered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}, clear=True), mock.patch(
+            "agentsecrets_plugin.env.Path.cwd", return_value=Path(tmp)
+        ), mock.patch("agentsecrets_plugin.env.shutil.which", return_value=None):
+            project = Path(tmp) / "agentsecrets.json"
+            self._write(project, {"mode": "cloud"})
+            config = resolve_mode(token="workload-token")
+        self.assertEqual(config.mode, "cloud")
+
+    def test_project_local_setting_uses_binary_and_ignores_ambient_token(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}, clear=True), mock.patch(
+            "agentsecrets_plugin.env.Path.cwd", return_value=Path(tmp)
+        ):
+            project = Path(tmp) / "agentsecrets.json"
+            binary = Path(tmp) / "agentsecrets"
+            binary.write_text("", encoding="utf-8")
+            self._write(project, {"mode": "local", "binary": str(binary)})
+            config = resolve_mode(token="workload-token")
+        self.assertEqual(config.mode, "local")
+        self.assertEqual(config.binary, str(binary))
+
+    def test_project_settings_apply_environment_and_token_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}, clear=True), mock.patch(
+            "agentsecrets_plugin.env.Path.cwd", return_value=Path(tmp)
+        ), mock.patch("agentsecrets_plugin.env.shutil.which", return_value=None):
+            token_file = Path(tmp) / "token"
+            token_file.write_text("file-token\n", encoding="utf-8")
+            project = Path(tmp) / "agentsecrets.json"
+            self._write(
+                project,
+                {"mode": "cloud", "environment": "production", "token_file": str(token_file)},
+            )
+            data = read_settings()
+            config = resolve_mode()
+        self.assertEqual(data["environment"], "production")
+        self.assertEqual(config.mode, "cloud")
+        self.assertEqual(config.token, "file-token")
+        self.assertEqual(config.environment, "production")
+
+    def test_explicit_arguments_override_project_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}, clear=True), mock.patch(
+            "agentsecrets_plugin.env.Path.cwd", return_value=Path(tmp)
+        ), mock.patch("agentsecrets_plugin.env.shutil.which", return_value=None):
+            binary = Path(tmp) / "agentsecrets"
+            binary.write_text("", encoding="utf-8")
+            project = Path(tmp) / "agentsecrets.json"
+            self._write(project, {"mode": "cloud", "environment": "production"})
+            config = resolve_mode(mode="local", binary=str(binary), environment="development")
+        self.assertEqual(config.mode, "local")
+        self.assertEqual(config.environment, "development")
 
 
 class ChildEnvTests(unittest.TestCase):

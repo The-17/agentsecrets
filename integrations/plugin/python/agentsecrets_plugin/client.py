@@ -25,10 +25,12 @@ class AgentSecretsClient:
         token_file: Optional[str] = None,
         resolver_url: Optional[str] = None,
         settings_file: Optional[str] = None,
+        environment: Optional[str] = None,
         timeout: float = 60.0,
         transport: Optional[Any] = None,
     ) -> None:
         self._mode = "custom"
+        self._environment = environment
         if transport is not None:
             self._transport = transport
             return
@@ -40,8 +42,10 @@ class AgentSecretsClient:
             token_file=token_file,
             resolver_url=resolver_url,
             settings_file=settings_file,
+            environment=environment,
         )
         self._mode = config.mode
+        self._environment = config.environment
         if config.mode == "local":
             self._transport = LocalHelperTransport(
                 config.binary or "", timeout=timeout, token=config.token
@@ -60,6 +64,8 @@ class AgentSecretsClient:
     def call(self, request: CallRequest | Mapping[str, Any]) -> CallResult:
         if isinstance(request, Mapping):
             request = CallRequest.from_mapping(request)
+        if request.environment is None and self._environment is not None:
+            request = replace(request, environment=self._environment)
 
         checker = getattr(self._transport, "active_environment", None)
         if request.environment and callable(checker):
