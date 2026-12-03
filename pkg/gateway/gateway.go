@@ -291,6 +291,14 @@ func (e *ResolveError) Unwrap() error { return e.Err }
 // code instead of collapsing it into ERR-999.
 func (e *ResolveError) AsCLIError() *clierrors.CLIError {
 	code := e.Code
+	if code == "" && e.Err != nil {
+		// A resolver outage is a network failure, not a rejected login.
+		// Classifying it as AUTH-401 tells a container operator to run
+		// 'agentsecrets login', which cannot help on a machine with no session.
+		if candidate := clierrors.FromError(e.Err).Code; candidate != clierrors.ErrUnknown {
+			code = candidate
+		}
+	}
 	if code == "" {
 		code = clierrors.ErrUnauthorized
 	}
