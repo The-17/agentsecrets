@@ -7,6 +7,13 @@ on:
   push:
     tags:
       - "mcp-v*"
+  # Manual path republishes an already-cut tag without moving it.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish (e.g. 1.2.0). Checked out as tag mcp-v<version>."
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -22,17 +29,26 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Tag push: the tagged ref. Manual dispatch: the tag named by the input.
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/mcp-v{0}', inputs.version) || github.ref }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
+
+      - name: Ensure npm supports trusted publishing (>= 11.5.1)
+        run: npm install -g "npm@^11.5.1"
 
       - name: Align package version with tag
         run: |
-          VERSION=${GITHUB_REF#refs/tags/mcp-v}
-          npm version $VERSION --allow-same-version --no-git-tag-version
+          VERSION="${{ inputs.version }}"
+          if [ -z "$VERSION" ]; then
+            VERSION="${GITHUB_REF#refs/tags/mcp-v}"
+          fi
+          npm version "$VERSION" --allow-same-version --no-git-tag-version
 
       - name: Install, verify, build
         run: |
@@ -41,7 +57,7 @@ jobs:
           npm test
           npm run build
 
+      # Trusted publishing: OIDC mints a short-lived token, so no NPM_TOKEN or
+      # NODE_AUTH_TOKEN is needed. Provenance is generated automatically.
       - name: Publish to NPM
         run: npm publish --access public --provenance
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
