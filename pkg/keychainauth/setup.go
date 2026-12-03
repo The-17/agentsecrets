@@ -157,7 +157,35 @@ func candidateDaemonPaths() []string {
 	if p, err := exec.LookPath(binaryName); err == nil {
 		candidates = append(candidates, p)
 	}
-	return candidates
+	return uniquePaths(candidates)
+}
+
+// systemDaemonPaths is the privileged subset of the same resolver. Callers
+// that promote a downloaded binary to a system location must not keep a
+// second hard-coded list that drifts from candidateDaemonPaths.
+func systemDaemonPaths() []string {
+	var system []string
+	for _, p := range candidateDaemonPaths() {
+		if runtime.GOOS == "linux" && strings.HasPrefix(p, "/usr/") {
+			system = append(system, p)
+		}
+	}
+	return uniquePaths(system)
+}
+
+// uniquePaths preserves order while removing duplicates. PATH lookups often
+// repeat one of the standard locations.
+func uniquePaths(paths []string) []string {
+	seen := make(map[string]bool, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return out
 }
 
 // findBestDaemon returns the path to the highest-priority installed keychain-auth
@@ -302,7 +330,7 @@ func EnsureInstalled() (string, error) {
 		if vErr == nil && compareVersions(v, RequiredDaemonVersion) >= 0 {
 			// On Linux, if system daemon is installed at standard system paths, update it too
 			if runtime.GOOS == "linux" {
-				for _, sysPath := range []string{"/usr/local/bin/keychain-auth", "/usr/bin/keychain-auth"} {
+				for _, sysPath := range systemDaemonPaths() {
 					if _, statErr := os.Stat(sysPath); statErr == nil {
 						if promoteBinaryTo(path, sysPath) == nil {
 							if vSys, vSysErr := queryInstalledVersion(sysPath); vSysErr == nil && compareVersions(vSys, RequiredDaemonVersion) >= 0 {
@@ -563,17 +591,8 @@ func installViaBrew() (string, error) {
 		)
 	}
 
-	// Find the installed binary
-	homeDir, _ := os.UserHomeDir()
-	binaryName := "keychain-auth"
-	candidates := []string{
-		"/home/linuxbrew/.linuxbrew/bin/keychain-auth",
-		"/opt/homebrew/bin/keychain-auth",
-		"/usr/local/bin/keychain-auth",
-		filepath.Join(homeDir, ".linuxbrew", "bin", "keychain-auth"),
-		filepath.Join(homeDir, "go", "bin", binaryName),
-		filepath.Join(homeDir, ".local", "bin", binaryName),
-	}
+	// Find the installed binary using the same resolver as every other path.
+	candidates := candidateDaemonPaths()
 	var path string
 	for _, p := range candidates {
 		if _, err := os.Stat(p); err == nil {
