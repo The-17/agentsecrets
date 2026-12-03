@@ -10,8 +10,10 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/The-17/agentsecrets/pkg/keychainauth"
 )
@@ -267,6 +269,43 @@ func GetAgentCapabilities(agentName string) ([]byte, error) {
 func DeleteAgentCapabilities(agentName string) error {
 	name := "agent_capabilities_" + agentName
 	return keychainauth.Delete(serviceName, name)
+}
+
+// AgentValidation is the last online validation result kept alongside the
+// cached capabilities. It bounds how long an offline fallback may be trusted
+// and preserves the scope that was actually validated.
+type AgentValidation struct {
+	ValidatedAt time.Time `json:"validated_at"`
+	WorkspaceID string    `json:"workspace_id,omitempty"`
+	ProjectID   string    `json:"project_id,omitempty"`
+	Environment string    `json:"environment,omitempty"`
+}
+
+// SetAgentValidation persists the last successful online validation. It is
+// written only after the server confirmed the token.
+func SetAgentValidation(agentName string, v AgentValidation) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return keychainauth.Write(serviceName, "agent_validation_"+agentName, string(raw))
+}
+
+// GetAgentValidation returns the last successful online validation. A missing
+// record is an error: there is nothing safe to fall back to.
+func GetAgentValidation(agentName string) (*AgentValidation, error) {
+	raw, err := keychainauth.Read(serviceName, "agent_validation_"+agentName)
+	if err != nil {
+		return nil, err
+	}
+	var v AgentValidation
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		return nil, err
+	}
+	if v.ValidatedAt.IsZero() {
+		return nil, fmt.Errorf("agent validation record has no timestamp")
+	}
+	return &v, nil
 }
 
 // FindAgentNameByToken searches the local keyring for an agent name corresponding to the token.

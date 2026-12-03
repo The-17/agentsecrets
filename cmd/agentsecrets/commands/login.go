@@ -306,7 +306,7 @@ func performLogin() error {
 				"this step asks for your credentials and there is no terminal here to type them in",
 				fmt.Errorf("run it in an interactive shell"))
 		}
-		return nil // cancelled by the user
+		return errAuthNotCompleted() // cancelled; no session was created
 	}
 
 	fmt.Println()
@@ -325,10 +325,9 @@ func loginWithCreds(email, password string) error {
 	}); err != nil {
 		// Keep the specific hints but fail the process. Logging in is what every
 		// later command depends on, so exiting 0 here hides a dead session.
-		return errors.WithSuggestions(errors.FromError(err).Code, "login failed", err,
+		return renderAuthFailure("Login failed", err,
 			"Double check your email spelling and password.",
-			"If you don't have an account, run 'agentsecrets init' to sign up.",
-			"Verify that the AgentSecrets API endpoint is accessible from your network.")
+			"If you don't have an account, run 'agentsecrets init' to sign up.")
 	}
 
 	// Migrate legacy (password-only) accounts to OPAQUE after a successful
@@ -376,7 +375,7 @@ func performEmailLogin(email string) error {
 				}),
 		))
 		if err := form.Run(); err != nil {
-			return nil // cancelled
+			return errAuthNotCompleted() // cancelled; no session was created
 		}
 		fmt.Println()
 		return loginWithCreds(email, password)

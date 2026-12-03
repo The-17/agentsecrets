@@ -211,6 +211,15 @@ type Engine struct {
 	TokenCache   *TokenCache
 	APIClient    *api.Client
 
+	// Observed state recorded in the forensic snapshot. These default to the
+	// honest values: "unknown" for the build, zero for an unset port, and false
+	// for verification steps this process did not actually perform. The proxy
+	// daemon fills them in at startup.
+	AuditBuildVersion          string
+	AuditPort                  int
+	AuditSessionBound          bool
+	AuditKeychainAuthenticated bool
+
 	// Live State
 	LastSync   time.Time
 	RevokedIDs []string
@@ -488,6 +497,12 @@ func (e *Engine) resolveIdentity(req CallRequest) identityResult {
 		res.ResolvedTokenID = cached.TokenID
 	}
 	res.ResolvedCapabilities = &cached.Capabilities
+	if cached.Offline {
+		// An offline fallback proves only that this device cached a previously
+		// validated token. Record that honestly instead of claiming a fresh
+		// server-issued identity.
+		res.ResolvedIdentityLevel = "offline"
+	}
 
 	// Revocation check: a revoked token ID (or the agent itself) is blocked even
 	// if its capabilities are still cached locally.
@@ -657,7 +672,11 @@ func (e *Engine) ExecuteCtx(ctx context.Context, req CallRequest) (*CallResult, 
 			return logBlocked(idr.Reason, idr.Message)
 		case identityOK:
 			if idr.ResolvedToken != "" {
-				req.IdentityLevel = "issued"
+				if idr.ResolvedIdentityLevel != "" {
+					req.IdentityLevel = idr.ResolvedIdentityLevel
+				} else {
+					req.IdentityLevel = "issued"
+				}
 				req.TokenID = idr.ResolvedTokenID
 				if idr.ResolvedCapabilities != nil {
 					if req.AgentID == "" || req.AgentID == "cli" {
@@ -1423,17 +1442,22 @@ func (e *Engine) logForensic(
 		}
 	}
 
-	// 6. Keychain Auth Snapshot
+	// 6. Keychain Auth Snapshot. Only record verification this process
+	// actually observed; an unobserved check must never be logged as passed.
 	kcAuth := KeychainAuthSnapshot{
-		Authenticated:       true,
-		ProcessHashVerified: true,
-		SessionBound:        true,
+		Authenticated:       e.AuditKeychainAuthenticated,
+		ProcessHashVerified: e.AuditKeychainAuthenticated,
+		SessionBound:        e.AuditSessionBound,
 	}
 
 	// 7. Proxy Snapshot
+	buildVersion := e.AuditBuildVersion
+	if buildVersion == "" {
+		buildVersion = "unknown"
+	}
 	proxySnap := ProxySnapshot{
-		Version:   "3.1.5",
-		Port:      8765,
+		Version:   buildVersion,
+		Port:      e.AuditPort,
 		Transient: e.Transient,
 	}
 

@@ -11,12 +11,13 @@ import (
 
 func TestPIDFileRoundtrip(t *testing.T) {
 	testPort := 9999
-	if err := WritePIDFile(testPort); err != nil {
+	token, err := WritePIDFile(testPort)
+	if err != nil {
 		t.Fatalf("WritePIDFile failed: %v", err)
 	}
 	defer RemovePIDFile()
 
-	pid, _, port, err := ReadPIDFile()
+	pid, _, port, gotToken, err := ReadPIDFile()
 	if err != nil {
 		t.Fatalf("ReadPIDFile failed: %v", err)
 	}
@@ -26,6 +27,9 @@ func TestPIDFileRoundtrip(t *testing.T) {
 	}
 	if port != testPort {
 		t.Errorf("expected port %d, got %d", testPort, port)
+	}
+	if token == "" || gotToken != token {
+		t.Errorf("health token = %q, want %q", gotToken, token)
 	}
 }
 
@@ -42,10 +46,16 @@ func TestIsProcessAliveNonExistent(t *testing.T) {
 	}
 }
 
-func TestIsProxyRunningWithMockServer(t *testing.T) {
-	// Start an HTTP test server that responds on /health
+// startHealthListener serves the proxy health envelope only to callers that
+// present wantToken. It returns the bound port and closes on test cleanup.
+func startHealthListener(t *testing.T, wantToken string) int {
+	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(HealthTokenHeader) != wantToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
@@ -55,21 +65,41 @@ func TestIsProxyRunningWithMockServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to listen on loopback: %v", err)
 	}
-	defer listener.Close()
-
-	port := listener.Addr().(*net.TCPAddr).Port
-
 	ts := &httptest.Server{
 		Listener: listener,
 		Config:   &http.Server{Handler: mux},
 	}
 	ts.Start()
-	defer ts.Close()
+	t.Cleanup(ts.Close)
+	return listener.Addr().(*net.TCPAddr).Port
+}
 
-	if err := WritePIDFile(port); err != nil {
+func TestIsProxyRunningWithMockServer(t *testing.T) {
+	// The server knows the token only after the PID file is written. Reserve
+	// a listener first, write the file, then start serving with that token.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	token, err := WritePIDFile(port)
+	if err != nil {
 		t.Fatalf("WritePIDFile failed: %v", err)
 	}
 	defer RemovePIDFile()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(HealthTokenHeader) != token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	})
+	ts := &httptest.Server{Listener: listener, Config: &http.Server{Handler: mux}}
+	ts.Start()
+	defer ts.Close()
 
 	pid, gotPort, running := IsProxyRunning()
 	if !running {
@@ -83,13 +113,28 @@ func TestIsProxyRunningWithMockServer(t *testing.T) {
 	}
 }
 
+// TestIsProxyRunningRejectsWrongHealthToken is the F7 regression: a planted
+// listener that answers the health envelope but cannot read the 0600 PID file
+// must not be accepted as this proxy instance.
+func TestIsProxyRunningRejectsWrongHealthToken(t *testing.T) {
+	port := startHealthListener(t, "the-real-instance-token")
+	if _, err := WritePIDFile(port); err != nil {
+		t.Fatal(err)
+	}
+	defer RemovePIDFile()
+
+	if _, _, running := IsProxyRunning(); running {
+		t.Error("a listener with the wrong health token must not be reported as the proxy")
+	}
+}
+
 func TestIsProxyRunningRejectsBareTCPListener(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	if err := WritePIDFile(listener.Addr().(*net.TCPAddr).Port); err != nil {
+	if _, err := WritePIDFile(listener.Addr().(*net.TCPAddr).Port); err != nil {
 		t.Fatal(err)
 	}
 	defer RemovePIDFile()
@@ -102,7 +147,7 @@ func TestIsProxyRunningRejectsBareTCPListener(t *testing.T) {
 func TestIsProxyRunningNonDestructiveOnFailure(t *testing.T) {
 	// Write a PID file with a port that is NOT listening
 	fakePort := 54321
-	if err := WritePIDFile(fakePort); err != nil {
+	if _, err := WritePIDFile(fakePort); err != nil {
 		t.Fatalf("WritePIDFile failed: %v", err)
 	}
 	defer RemovePIDFile()

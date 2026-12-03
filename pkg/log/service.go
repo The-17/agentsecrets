@@ -2,7 +2,6 @@
 package log
 
 import (
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"github.com/The-17/agentsecrets/pkg/api"
+	"github.com/The-17/agentsecrets/pkg/audit"
 	"github.com/The-17/agentsecrets/pkg/proxy"
 )
 
@@ -658,30 +658,47 @@ func (s *Service) QueryChronologicalForensic() ([]proxy.ForensicAuditEvent, erro
 }
 
 // VerifyChain checks the cryptographic integrity of the forensic log chain.
-// Returns nil if integrity is OK, or an error detailing where the corruption occurred.
+// New rows hash the four payload blocks as well as ordering metadata; older
+// rows are verified with the original ordering-only formula, keyed by their
+// stored hash_version. Returns nil if integrity is OK, or an error detailing
+// where the corruption occurred.
 func (s *Service) VerifyChain() error {
-	logs, err := s.QueryChronologicalForensic()
+	rows, err := s.db.Query(`SELECT id, created_at, chain_hash, hash_version, event_json, snapshot_json, enforcement_json, resolution_json
+		FROM forensic_audit_events ORDER BY created_at ASC, id ASC`)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to query forensic chain: %w", err)
 	}
-
-	if len(logs) == 0 {
-		return nil
-	}
+	defer rows.Close()
 
 	prevID := "genesis_block"
-	for i, entry := range logs {
-		tsStr := entry.CreatedAt.Format(time.RFC3339Nano)
-		h := sha256.New()
-		h.Write([]byte(prevID + entry.ID + tsStr))
-		expectedHash := fmt.Sprintf("%x", h.Sum(nil))
+	index := 0
+	for rows.Next() {
+		var id, chainHash string
+		var hashVersion sql.NullString
+		var createdAt time.Time
+		var eventJSON, snapshotJSON, enforcementJSON, resolutionJSON string
 
-		if entry.ChainHash != expectedHash {
-			return fmt.Errorf("chain integrity failure at index %d (ID: %s, Recorded: %s, Expected: %s)", i, entry.ID, entry.ChainHash, expectedHash)
+		if err := rows.Scan(&id, &createdAt, &chainHash, &hashVersion,
+			&eventJSON, &snapshotJSON, &enforcementJSON, &resolutionJSON); err != nil {
+			return fmt.Errorf("failed to scan forensic row: %w", err)
 		}
-		prevID = entry.ID
+
+		tsStr := createdAt.Format(time.RFC3339Nano)
+		var expectedHash string
+		if hashVersion.Valid && hashVersion.String == audit.ChainHashContent {
+			expectedHash = audit.ContentChainHash(prevID, id, tsStr,
+				[]byte(eventJSON), []byte(snapshotJSON), []byte(enforcementJSON), []byte(resolutionJSON))
+		} else {
+			expectedHash = audit.LegacyChainHash(prevID, id, tsStr)
+		}
+
+		if chainHash != expectedHash {
+			return fmt.Errorf("chain integrity failure at index %d (ID: %s, Recorded: %s, Expected: %s)", index, id, chainHash, expectedHash)
+		}
+		prevID = id
+		index++
 	}
-	return nil
+	return rows.Err()
 }
 
 // QueryRemote fetches audit events from the remote API for the given workspace.

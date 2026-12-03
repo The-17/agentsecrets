@@ -176,6 +176,13 @@ func runInit(cmd *cobra.Command, args []string) error {
 			}
 		}
 
+		// Never build a project on top of an account step that did not produce a
+		// session. A helper that swallows its cancel used to fall through to
+		// project setup, leaving a project with no account behind it.
+		if !config.IsAuthenticated() {
+			return errAuthNotCompleted()
+		}
+
 		fmt.Println() // Spacer before project setup
 	} else {
 		// Subsequent runs: use global default
@@ -421,7 +428,7 @@ func runSignup() error {
 				"signing up asks for your name, email and password, and there is no terminal here to type them in",
 				fmt.Errorf("run 'agentsecrets init' in an interactive shell"))
 		}
-		return nil // cancelled by the user
+		return errAuthNotCompleted() // cancelled; no account was created
 	}
 
 	fmt.Println()
@@ -438,10 +445,9 @@ func runSignup() error {
 		})
 		return err
 	}); err != nil {
-		return errors.WithSuggestions(errors.FromError(err).Code, "signup failed", err,
+		return renderAuthFailure("Signup failed", err,
 			"If you already have an account, run 'agentsecrets login' instead.",
-			"Check your email syntax and ensure you are not already registered.",
-			"Verify your network connection to the AgentSecrets service.")
+			"Check your email syntax and ensure you are not already registered.")
 	}
 
 	ui.Success("Account created and logged in!")

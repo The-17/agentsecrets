@@ -442,7 +442,11 @@ func checkDaemonProject() error {
 		return nil
 	}
 	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
+	healthReq, reqErr := proxy.HealthRequest(port)
+	if reqErr != nil {
+		return nil // unreachable: CallViaProxy surfaces it
+	}
+	resp, err := client.Do(healthReq)
 	if err != nil {
 		return nil // unreachable: CallViaProxy surfaces it
 	}
@@ -1069,12 +1073,15 @@ func bridgeProxyStatus(a map[string]interface{}) error {
 	out := map[string]interface{}{"running": running, "pid": pid, "port": port}
 	if running {
 		client := &http.Client{Timeout: 2 * time.Second}
-		resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
-		if err == nil {
-			defer resp.Body.Close()
-			var health map[string]interface{}
-			if json.NewDecoder(resp.Body).Decode(&health) == nil {
-				out["health"] = health
+		healthReq, reqErr := proxy.HealthRequest(port)
+		if reqErr == nil {
+			resp, err := client.Do(healthReq)
+			if err == nil {
+				defer resp.Body.Close()
+				var health map[string]interface{}
+				if json.NewDecoder(resp.Body).Decode(&health) == nil {
+					out["health"] = health
+				}
 			}
 		}
 	}
