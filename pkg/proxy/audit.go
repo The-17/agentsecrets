@@ -216,6 +216,7 @@ func NewAuditLogger(dbPath string) (*AuditLogger, error) {
 		outcome TEXT,
 		latency_ms INTEGER,
 		chain_hash TEXT,
+		hash_version TEXT,
 		event_json TEXT,
 		snapshot_json TEXT,
 		enforcement_json TEXT,
@@ -256,6 +257,10 @@ func NewAuditLogger(dbPath string) (*AuditLogger, error) {
 		}
 		_, _ = db.Exec(query) // intentionally ignore error
 	}
+
+	// Rows written before content was hashed into the chain have no version.
+	// VerifyChain treats a missing value as the legacy ordering-only hash.
+	_, _ = db.Exec("ALTER TABLE forensic_audit_events ADD COLUMN hash_version TEXT;")
 
 	schemaIndexes := `
 	CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_events(timestamp);
@@ -590,17 +595,17 @@ func (a *AuditLogger) LogForensic(event ForensicAuditEvent) error {
 			prevID = lastID
 		}
 
-		// 2. Compute chain hash: sha256(prevID + currentID + created_at_RFC3339)
-		tsStr := event.CreatedAt.Format(time.RFC3339Nano)
-		h := sha256.New()
-		h.Write([]byte(prevID + event.ID + tsStr))
-		event.ChainHash = fmt.Sprintf("%x", h.Sum(nil))
-
-		// 3. Marshal nested blocks to JSON strings
+		// 2. Marshal nested blocks to JSON strings first. The chain hash covers
+		// these exact bytes so tampering with any payload breaks the chain.
 		eventJSON, _ := json.Marshal(event.Event)
 		snapshotJSON, _ := json.Marshal(event.Snapshot)
 		enforcementJSON, _ := json.Marshal(event.Enforcement)
 		resolutionJSON, _ := json.Marshal(event.Resolution)
+
+		tsStr := event.CreatedAt.Format(time.RFC3339Nano)
+		event.ChainHash = audit.ContentChainHash(prevID, event.ID, tsStr,
+			eventJSON, snapshotJSON, enforcementJSON, resolutionJSON)
+		hashVersion := audit.ChainHashContent
 
 		var agentID, tokenID string
 		if event.Event.AgentIdentity != nil {
@@ -612,9 +617,9 @@ func (a *AuditLogger) LogForensic(event ForensicAuditEvent) error {
 		query := `
 		INSERT INTO forensic_audit_events (
 			id, version, created_at, workspace_id, project_id, environment, agent_id,
-			token_id, domain, method, status_code, outcome, latency_ms, chain_hash,
+			token_id, domain, method, status_code, outcome, latency_ms, chain_hash, hash_version,
 			event_json, snapshot_json, enforcement_json, resolution_json
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`
 		_, _ = a.db.ExecContext(context.Background(), query,
 			event.ID,
@@ -631,6 +636,7 @@ func (a *AuditLogger) LogForensic(event ForensicAuditEvent) error {
 			event.Event.Outcome,
 			event.Event.LatencyMs,
 			event.ChainHash,
+			hashVersion,
 			string(eventJSON),
 			string(snapshotJSON),
 			string(enforcementJSON),

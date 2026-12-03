@@ -17,6 +17,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/The-17/agentsecrets/pkg/config"
+	"github.com/The-17/agentsecrets/pkg/keychainauth"
 	"github.com/The-17/agentsecrets/pkg/log"
 	"github.com/The-17/agentsecrets/pkg/proxy"
 	"github.com/The-17/agentsecrets/pkg/ui"
@@ -159,6 +160,14 @@ func runProxyStart(cmd *cobra.Command, args []string) error {
 	if engine.Audit != nil {
 		engine.Audit.APIClient = app.API()
 	}
+
+	// Forensic snapshots must describe this build and this instance, not a
+	// hardcoded version and port. Verify() is side-effect free and confirms the
+	// daemon accepted our binary, which is the claim the snapshot makes.
+	engine.AuditBuildVersion = Version
+	engine.AuditPort = proxyPort
+	engine.AuditSessionBound = true
+	engine.AuditKeychainAuthenticated = keychainauth.Verify() == nil
 
 	agentToken := os.Getenv("AS_AGENT_TOKEN")
 	if agentToken != "" {

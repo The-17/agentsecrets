@@ -211,6 +211,15 @@ type Engine struct {
 	TokenCache   *TokenCache
 	APIClient    *api.Client
 
+	// Observed state recorded in the forensic snapshot. These default to the
+	// honest values: "unknown" for the build, zero for an unset port, and false
+	// for verification steps this process did not actually perform. The proxy
+	// daemon fills them in at startup.
+	AuditBuildVersion          string
+	AuditPort                  int
+	AuditSessionBound          bool
+	AuditKeychainAuthenticated bool
+
 	// Live State
 	LastSync   time.Time
 	RevokedIDs []string
@@ -1423,17 +1432,22 @@ func (e *Engine) logForensic(
 		}
 	}
 
-	// 6. Keychain Auth Snapshot
+	// 6. Keychain Auth Snapshot. Only record verification this process
+	// actually observed; an unobserved check must never be logged as passed.
 	kcAuth := KeychainAuthSnapshot{
-		Authenticated:       true,
-		ProcessHashVerified: true,
-		SessionBound:        true,
+		Authenticated:       e.AuditKeychainAuthenticated,
+		ProcessHashVerified: e.AuditKeychainAuthenticated,
+		SessionBound:        e.AuditSessionBound,
 	}
 
 	// 7. Proxy Snapshot
+	buildVersion := e.AuditBuildVersion
+	if buildVersion == "" {
+		buildVersion = "unknown"
+	}
 	proxySnap := ProxySnapshot{
-		Version:   "3.1.5",
-		Port:      8765,
+		Version:   buildVersion,
+		Port:      e.AuditPort,
 		Transient: e.Transient,
 	}
 
