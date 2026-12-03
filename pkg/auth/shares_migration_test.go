@@ -12,12 +12,17 @@ import (
 
 // migrationFixture builds a v1 vault and a Service whose vault PUT is recorded.
 func migrationFixture(t *testing.T) (*Service, *vaultLoginState, *int) {
+	return migrationFixtureWithStatus(t, http.StatusOK)
+}
+
+// migrationFixtureWithStatus allows the upload to fail for the failure-path test.
+func migrationFixtureWithStatus(t *testing.T, putStatus int) (*Service, *vaultLoginState, *int) {
 	t.Helper()
 	putCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut && r.URL.Path == "/auth/vault/" {
 			putCalls++
-			w.WriteHeader(http.StatusOK)
+			w.WriteHeader(putStatus)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -69,6 +74,31 @@ func TestMaybeMigrateToSharesRunsWhenEveryGatePasses(t *testing.T) {
 	// The upgraded vault must still unlock with both shares.
 	if _, err := state.Record.UnlockWithShares(state.UserID, state.Password, state.ExportKey); err != nil {
 		t.Fatalf("migrated vault does not unlock: %v", err)
+	}
+}
+
+// TestMaybeMigrateToSharesFailedUploadDoesNotAdvanceVersion pins finding 2:
+// a rejected upload must not leave the in-memory vault ahead of the version
+// the server holds, or a retry would send a stale expected_version.
+func TestMaybeMigrateToSharesFailedUploadDoesNotAdvanceVersion(t *testing.T) {
+	svc, state, putCalls := migrationFixtureWithStatus(t, http.StatusInternalServerError)
+	beforeVersion := state.Record.VaultVersion
+	beforeExpected := state.Version
+	beforeResult := state.Result.VaultVersion
+
+	if err := svc.maybeMigrateToShares(state); err == nil {
+		t.Fatal("a failed upload must return an error")
+	}
+	if *putCalls != 1 {
+		t.Fatalf("expected one upload attempt, got %d", *putCalls)
+	}
+	if state.Record.IsSplit() {
+		t.Fatal("a failed upload left the in-memory vault migrated")
+	}
+	if state.Record.VaultVersion != beforeVersion || state.Version != beforeExpected || state.Result.VaultVersion != beforeResult {
+		t.Fatalf("failed upload advanced version state: record=%d expected=%d result=%d, want %d/%d/%d",
+			state.Record.VaultVersion, state.Version, state.Result.VaultVersion,
+			beforeVersion, beforeExpected, beforeResult)
 	}
 }
 

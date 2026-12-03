@@ -229,15 +229,20 @@ func (s *Service) ensureVault(state *vaultLoginState) error {
 			return s.pinVault(state.Record)
 		}
 		if state.BridgeVK != nil {
-			state.Record.BumpVersion()
-			if err := state.Record.Sign(state.UserID, state.BridgeVK); err != nil {
+			// Work on a copy: a failed upload must not leave the in-memory
+			// record ahead of the version the server actually holds.
+			repaired := state.Record.Clone()
+			repaired.BumpVersion()
+			if err := repaired.Sign(state.UserID, state.BridgeVK); err != nil {
 				state.Result.Warnings = append(state.Result.Warnings, fmt.Sprintf("vault repair sign failed: %v", err))
 				return nil
 			}
-			if err := s.putVault(state.Record, state.Version); err != nil {
+			if err := s.putVault(repaired, state.Version); err != nil {
 				state.Result.Warnings = append(state.Result.Warnings, fmt.Sprintf("vault repair upload failed: %v", err))
 				return nil
 			}
+			state.Record = repaired
+			state.Version = repaired.VaultVersion
 			state.Result.VaultVersion = state.Record.VaultVersion
 			state.Result.RecoveryConfirmed = state.Record.RecoveryConfirmed
 			return s.pinVault(state.Record)
@@ -353,17 +358,22 @@ func (s *Service) maybeMigrateToShares(state *vaultLoginState) error {
 	if len(state.VK) == 0 {
 		return nil
 	}
-	if err := state.Record.MigrateToShares(state.UserID, state.Password, state.VK, state.ExportKey); err != nil {
+	// Mutate a copy so a failed upload leaves the v1 record intact and keeps
+	// state.Version equal to the version the server actually holds.
+	candidate := state.Record.Clone()
+	if err := candidate.MigrateToShares(state.UserID, state.Password, state.VK, state.ExportKey); err != nil {
 		return err
 	}
-	state.Record.MinClientVersion = vault.MinClientVersionV2
-	state.Record.BumpVersion()
-	if err := state.Record.Sign(state.UserID, state.VK); err != nil {
+	candidate.MinClientVersion = vault.MinClientVersionV2
+	candidate.BumpVersion()
+	if err := candidate.Sign(state.UserID, state.VK); err != nil {
 		return err
 	}
-	if err := s.putVault(state.Record, state.Version); err != nil {
+	if err := s.putVault(candidate, state.Version); err != nil {
 		return err
 	}
+	state.Record = candidate
+	state.Version = candidate.VaultVersion
 	state.Result.VaultVersion = state.Record.VaultVersion
 	return nil
 }
