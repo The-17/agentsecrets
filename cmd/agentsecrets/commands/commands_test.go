@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"io"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -25,9 +26,16 @@ func checkCommand(t *testing.T, cmd *cobra.Command) {
 		}
 		if cmd.Run == nil && cmd.RunE == nil {
 			t.Errorf("FAIL: Leaf command %q has NO Run or RunE handler!", cmd.CommandPath())
-		} else {
-			t.Logf("OK: %q (leaf, has handler)", cmd.CommandPath())
+			return
 		}
+		// A handler field alone is structural. Exercise the command's help
+		// path too: it must render without executing the command or panicking.
+		oldOut := cmd.OutOrStdout()
+		cmd.SetOut(io.Discard)
+		if err := cmd.Help(); err != nil {
+			t.Errorf("FAIL: Leaf command %q could not render help: %v", cmd.CommandPath(), err)
+		}
+		cmd.SetOut(oldOut)
 		return
 	}
 
