@@ -5,6 +5,14 @@ on:
   push:
     tags:
       - "v*"
+  # Manual path lets us publish an already-cut tag (for example to backfill a
+  # registry that failed) without re-running GoReleaser or PyPI.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish to npm (e.g. 3.4.0). GoReleaser and PyPI are skipped."
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -13,6 +21,7 @@ permissions:
 jobs:
   goreleaser:
     name: Release Binaries (GoReleaser)
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -39,30 +48,48 @@ jobs:
     name: Publish Package (NPM)
     runs-on: ubuntu-latest
     needs: goreleaser
+    # On a tag push, run only after GoReleaser succeeds. On a manual dispatch,
+    # GoReleaser is skipped and this job runs for the requested version.
+    if: >-
+      always() && (
+        (github.event_name == 'push' && needs.goreleaser.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && inputs.version != '')
+      )
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Tag push: the tagged ref. Manual dispatch: the tag named by the input.
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/v{0}', inputs.version) || github.ref }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
-      - name: Update version in package.json
+      - name: Ensure npm supports trusted publishing (>= 11.5.1)
+        run: npm install -g "npm@^11.5.1"
+
+      - name: Set package version
         working-directory: npm
         run: |
-          VERSION=${GITHUB_REF#refs/tags/v}
-          npm version $VERSION --allow-same-version --no-git-tag-version
+          VERSION="${{ inputs.version }}"
+          if [ -z "$VERSION" ]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          fi
+          npm version "$VERSION" --allow-same-version --no-git-tag-version
 
+      # Trusted publishing: npm authenticates over OIDC and mints a short-lived
+      # token, so no NPM_TOKEN or NODE_AUTH_TOKEN is needed. Provenance is
+      # generated automatically for a public package in a public repository.
       - name: Publish to NPM
         working-directory: npm
         run: npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   publish-pypi:
     name: Publish Package (PyPI)
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     needs: goreleaser
     steps:
@@ -90,5 +117,5 @@ jobs:
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          packages_dir: pypi/dist/
+          packages-dir: pypi/dist/
           password: ${{ secrets.PYPI_TOKEN }}
