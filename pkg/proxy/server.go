@@ -609,9 +609,9 @@ func maskToken(token string) string {
 	if token == "" {
 		return ""
 	}
-	if strings.HasPrefix(token, "agt_") {
-		return token // DB IDs are safe to log in full
-	}
+	// Mask by length, not by prefix. Whether an "agt_" string is only a DB ID
+	// is decided by a server outside this repo; assuming it is safe to log in
+	// full risks writing a live bearer credential into the audit trail.
 	if len(token) <= 10 {
 		return "[REDACTED]"
 	}
