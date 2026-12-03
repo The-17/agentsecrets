@@ -30,6 +30,10 @@
   both transports.
 - Local mode spawns `agentsecrets mcp <verb>`. The older `mcp bridge <verb>`
   spelling is still accepted by the CLI, so either pairing works.
+- **`auth_logout` takes no inputs and always revokes.** It previously accepted
+  `revoke:false`, which could wipe the local session while leaving live tokens
+  server-side that the user could no longer manage. If any revocation now
+  fails, the call refuses and leaves the session intact so it can be retried.
 
 ### Security
 
@@ -49,3 +53,5 @@
   `elicitInput`.
 - No tool edits the allowlist, and no tool promotes, rolls back, or aborts a
   rotation.
+- The publish workflow passes `--provenance`, so npm ships a signed build
+  record for this package.
