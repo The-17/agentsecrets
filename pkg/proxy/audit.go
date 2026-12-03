@@ -522,7 +522,7 @@ func legacyAuditPayload(e AuditEvent) map[string]interface{} {
 		targetPath = u.Path
 	}
 
-	return map[string]interface{}{
+	payload := map[string]interface{}{
 		"id":              e.ID,
 		"schema_version":  1,
 		"timestamp":       e.Timestamp.UTC().Format(time.RFC3339Nano),
@@ -543,6 +543,19 @@ func legacyAuditPayload(e AuditEvent) map[string]interface{} {
 		"resolution_path": e.ResolutionPath,
 		"caller_role":     e.CallerRole,
 	}
+
+	// Local binding for `agentsecrets env` deliveries. The local row records
+	// which child process received which credentials; without these fields the
+	// cloud copy cannot answer that question during an incident.
+	if e.ChildBinary != "" {
+		payload["child_binary"] = e.ChildBinary
+		payload["child_hash"] = e.ChildHash
+		payload["child_pid"] = e.ChildPID
+	}
+	if len(e.CredentialHosts) > 0 {
+		payload["credential_hosts"] = strings.Join(e.CredentialHosts, ",")
+	}
+	return payload
 }
 
 // Close drains any queued audit writes, stops the background writer, and closes
