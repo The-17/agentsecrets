@@ -497,6 +497,12 @@ func (e *Engine) resolveIdentity(req CallRequest) identityResult {
 		res.ResolvedTokenID = cached.TokenID
 	}
 	res.ResolvedCapabilities = &cached.Capabilities
+	if cached.Offline {
+		// An offline fallback proves only that this device cached a previously
+		// validated token. Record that honestly instead of claiming a fresh
+		// server-issued identity.
+		res.ResolvedIdentityLevel = "offline"
+	}
 
 	// Revocation check: a revoked token ID (or the agent itself) is blocked even
 	// if its capabilities are still cached locally.
@@ -666,7 +672,11 @@ func (e *Engine) ExecuteCtx(ctx context.Context, req CallRequest) (*CallResult, 
 			return logBlocked(idr.Reason, idr.Message)
 		case identityOK:
 			if idr.ResolvedToken != "" {
-				req.IdentityLevel = "issued"
+				if idr.ResolvedIdentityLevel != "" {
+					req.IdentityLevel = idr.ResolvedIdentityLevel
+				} else {
+					req.IdentityLevel = "issued"
+				}
 				req.TokenID = idr.ResolvedTokenID
 				if idr.ResolvedCapabilities != nil {
 					if req.AgentID == "" || req.AgentID == "cli" {

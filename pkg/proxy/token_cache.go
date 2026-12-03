@@ -12,6 +12,11 @@ import (
 	"github.com/The-17/agentsecrets/pkg/keyring"
 )
 
+// OfflineMaxAge bounds how long a cached token may be used when the validation
+// API is unreachable. Revocation freshness is only as good as the last online
+// validation, so an offline session must expire even if the network stays down.
+const OfflineMaxAge = 24 * time.Hour
+
 type CachedToken struct {
 	TokenID      string
 	AgentID      string
@@ -22,6 +27,9 @@ type CachedToken struct {
 	Capabilities capabilities.AgentCapabilities
 	ExpiresAt    *time.Time
 	ValidatedAt  time.Time
+	// Offline is true when this record came from the local keyring fallback
+	// rather than a successful API validation. Audit records label it as such.
+	Offline bool
 }
 
 type TokenCache struct {
@@ -93,16 +101,28 @@ func (c *TokenCache) Validate(token string, apiClient *api.Client) (*CachedToken
 		agentName, findErr := keyring.FindAgentNameByToken(token)
 		if findErr == nil {
 			capsBytes, getErr := keyring.GetAgentCapabilities(agentName)
-			if getErr == nil && len(capsBytes) > 0 {
+			validation, valErr := keyring.GetAgentValidation(agentName)
+			if getErr == nil && valErr == nil && len(capsBytes) > 0 {
 				var caps capabilities.AgentCapabilities
 				if unmarshalErr := json.Unmarshal(capsBytes, &caps); unmarshalErr == nil {
-					// Found locally cached capabilities!
+					// The fallback may only use what the last successful online
+					// validation confirmed. Its timestamp must not be refreshed
+					// here, or a long outage would extend the offline window
+					// indefinitely and make revocation freshness meaningless.
+					age := time.Since(validation.ValidatedAt)
+					if age > OfflineMaxAge {
+						return nil, fmt.Errorf("offline token validation expired %.0f hours ago; reconnect to the AgentSecrets service", age.Hours())
+					}
 					cachedToken := &CachedToken{
 						TokenID:      "cached_" + agentName,
 						AgentID:      agentName,
 						AgentName:    agentName,
+						WorkspaceID:  validation.WorkspaceID,
+						ProjectID:    validation.ProjectID,
+						Environment:  validation.Environment,
 						Capabilities: caps,
-						ValidatedAt:  time.Now(),
+						ValidatedAt:  validation.ValidatedAt,
+						Offline:      true,
 					}
 					c.mu.Lock()
 					c.tokens[token] = cachedToken
@@ -131,13 +151,21 @@ func (c *TokenCache) Validate(token string, apiClient *api.Client) (*CachedToken
 		return nil, fmt.Errorf("invalid token: %s", res.Reason)
 	}
 
-	// Cache validated capabilities in the local keyring for offline fallback
+	// Cache validated capabilities in the local keyring for offline fallback.
+	// The validation record carries the timestamp and scope the server actually
+	// confirmed, so a later offline call cannot invent a wider scope.
 	if res.AgentName != "" {
 		_ = keyring.SetAgentToken(res.AgentName, token)
 		capsBytes, marshalErr := json.Marshal(res.Capabilities)
 		if marshalErr == nil {
 			_ = keyring.SetAgentCapabilities(res.AgentName, capsBytes)
 		}
+		_ = keyring.SetAgentValidation(res.AgentName, keyring.AgentValidation{
+			ValidatedAt: time.Now().UTC(),
+			WorkspaceID: res.WorkspaceID,
+			ProjectID:   res.ProjectID,
+			Environment: res.Environment,
+		})
 	}
 
 	cachedToken := &CachedToken{
