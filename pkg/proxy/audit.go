@@ -370,34 +370,7 @@ func (a *AuditLogger) SyncUnpushedLogs() error {
 			json.Unmarshal([]byte(keysJSON), &e.SecretKeys)
 			json.Unmarshal([]byte(stylesJSON), &e.AuthStyles)
 
-			targetPath := ""
-			if u, err := url.Parse(e.TargetURL); err == nil {
-				targetPath = u.Path
-			}
-
-			mapped := map[string]interface{}{
-				"id":              e.ID,
-				"schema_version":  1,
-				"timestamp":       e.Timestamp.UTC().Format(time.RFC3339Nano),
-				"environment":     e.Environment,
-				"workspace_id":    e.WorkspaceID,
-				"project_id":      e.ProjectID,
-				"agent_id":        e.AgentID,
-				"token_id":        e.TokenID,
-				"identity_level":  e.IdentityLevel,
-				"credential_ref":  strings.Join(e.SecretKeys, ","),
-				"injection_style": strings.Join(e.AuthStyles, ","),
-				"target_domain":   e.Domain,
-				"target_url":      e.TargetURL,
-				"target_path":     targetPath,
-				"method":          e.Method,
-				"status_code":     e.StatusCode,
-				"duration_ms":     e.DurationMs,
-				"redacted":        e.Redacted,
-				"resolution_path": e.ResolutionPath,
-				"caller_role":     e.CallerRole,
-			}
-			legacyPayload = append(legacyPayload, mapped)
+			legacyPayload = append(legacyPayload, legacyAuditPayload(e))
 			legacyIDs = append(legacyIDs, e.ID)
 		}
 	}
@@ -533,6 +506,38 @@ func (a *AuditLogger) SyncUnpushedLogs() error {
 	}
 
 	return nil
+}
+
+// legacyAuditPayload builds the payload sent to the control plane for a legacy
+// audit row. It deliberately omits the full target URL: only the domain and
+// path leave the machine, so query strings never get retained off-host.
+func legacyAuditPayload(e AuditEvent) map[string]interface{} {
+	targetPath := ""
+	if u, err := url.Parse(e.TargetURL); err == nil {
+		targetPath = u.Path
+	}
+
+	return map[string]interface{}{
+		"id":              e.ID,
+		"schema_version":  1,
+		"timestamp":       e.Timestamp.UTC().Format(time.RFC3339Nano),
+		"environment":     e.Environment,
+		"workspace_id":    e.WorkspaceID,
+		"project_id":      e.ProjectID,
+		"agent_id":        e.AgentID,
+		"token_id":        e.TokenID,
+		"identity_level":  e.IdentityLevel,
+		"credential_ref":  strings.Join(e.SecretKeys, ","),
+		"injection_style": strings.Join(e.AuthStyles, ","),
+		"target_domain":   e.Domain,
+		"target_path":     targetPath,
+		"method":          e.Method,
+		"status_code":     e.StatusCode,
+		"duration_ms":     e.DurationMs,
+		"redacted":        e.Redacted,
+		"resolution_path": e.ResolutionPath,
+		"caller_role":     e.CallerRole,
+	}
 }
 
 // Close drains any queued audit writes, stops the background writer, and closes
