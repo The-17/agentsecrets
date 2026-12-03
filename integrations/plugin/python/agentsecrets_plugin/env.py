@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Optional
 
+from .environment import parse_environment
 from .errors import ConfigurationError
 
 # The single resolver host. There is no environment variable or config knob for
@@ -17,6 +18,7 @@ from .errors import ConfigurationError
 DEFAULT_RESOLVER_URL = "https://resolver.agentsecrets.tech"
 MODES = ("local", "cloud")
 SETTINGS_FILE_ENV = "AGENTSECRETS_SETTINGS_FILE"
+PROJECT_SETTINGS_FILES = (".agentsecrets/settings.json", "agentsecrets.json")
 
 # Variables the helper may legitimately need. The cloud workload token and
 # the use-cloud switch are deliberately absent.
@@ -78,6 +80,7 @@ class ModeConfig:
     binary: Optional[str] = None
     token: Optional[str] = None
     resolver_url: str = DEFAULT_RESOLVER_URL
+    environment: Optional[str] = None
 
 
 def find_binary(explicit: Optional[str] = None) -> Optional[str]:
@@ -112,25 +115,30 @@ def read_token(explicit: Optional[str] = None, token_file: Optional[str] = None)
 
 
 def settings_path(explicit: Optional[str] = None) -> Path:
-    """Path to the persisted mode setting.
+    """Path to the settings file.
 
-    The CLI writes default_mode to ~/.agentsecrets/config.json. The Python SDK
-    reads the same file so one `agentsecrets mode cloud` changes every surface.
-    AGENTSECRETS_SETTINGS_FILE supports mounted container configs.
+    A developer sets the project's mode once in the codebase. The SDK checks
+    .agentsecrets/settings.json and agentsecrets.json in the working directory,
+    then the CLI's global config. AGENTSECRETS_SETTINGS_FILE supports a mounted
+    container config and takes precedence over every discovery path.
     """
     value = (explicit or os.environ.get(SETTINGS_FILE_ENV) or "").strip()
     if value:
         return Path(value).expanduser()
+    for relative in PROJECT_SETTINGS_FILES:
+        candidate = Path.cwd() / relative
+        if candidate.is_file():
+            return candidate
     return Path.home() / ".agentsecrets" / "config.json"
 
 
-def read_settings_mode(path: Optional[str] = None) -> Optional[str]:
-    """Read the persisted mode. Missing settings are not an error."""
+def read_settings(path: Optional[str] = None) -> dict:
+    """Read the settings object. Missing settings are not an error."""
     target = settings_path(path)
     try:
         raw = target.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return None
+        return {}
     except OSError as exc:
         raise ConfigurationError(f"cannot read AgentSecrets settings at {target}") from exc
 
@@ -140,7 +148,12 @@ def read_settings_mode(path: Optional[str] = None) -> Optional[str]:
         raise ConfigurationError(f"AgentSecrets settings at {target} are not valid JSON") from exc
     if not isinstance(data, dict):
         raise ConfigurationError(f"AgentSecrets settings at {target} must be a JSON object")
+    return data
 
+
+def read_settings_mode(path: Optional[str] = None) -> Optional[str]:
+    """Read the persisted mode. Missing settings are not an error."""
+    data = read_settings(path)
     value = data.get("default_mode", data.get("mode"))
     if value is None or value == "":
         return None
@@ -192,7 +205,10 @@ def resolve_mode(
     token_file: Optional[str] = None,
     resolver_url: Optional[str] = None,
     settings_file: Optional[str] = None,
+    environment: Optional[str] = None,
 ) -> ModeConfig:
+    settings = read_settings(settings_file)
+
     requested = (mode or "").strip().lower()
     if requested and requested not in MODES:
         raise ConfigurationError(
@@ -201,9 +217,14 @@ def resolve_mode(
     if not requested:
         requested = _env_mode() or read_settings_mode(settings_file) or ""
 
-    found_binary = find_binary(binary)
-    found_token = read_token(token, token_file)
+    binary_value = binary or settings.get("binary")
+    token_file_value = token_file or settings.get("token_file")
+    environment_value = environment or settings.get("environment")
+
+    found_binary = find_binary(binary_value)
+    found_token = read_token(token, token_file_value)
     url = (resolver_url or DEFAULT_RESOLVER_URL).strip()
+    resolved_env = parse_environment(str(environment_value)) if environment_value else None
 
     if requested == "local":
         if not found_binary:
@@ -211,7 +232,7 @@ def resolve_mode(
                 "local mode was requested but no agentsecrets binary was found. "
                 "Install the CLI or set AGENTSECRETS_BINARY."
             )
-        return ModeConfig("local", binary=found_binary, resolver_url=url)
+        return ModeConfig("local", binary=found_binary, resolver_url=url, environment=resolved_env)
 
     if requested == "cloud":
         if not found_token:
@@ -219,12 +240,12 @@ def resolve_mode(
                 "cloud mode was requested but no workload token was found. "
                 "Set AGENTSECRETS_TOKEN or AGENTSECRETS_TOKEN_FILE."
             )
-        return ModeConfig("cloud", token=found_token, resolver_url=url)
+        return ModeConfig("cloud", token=found_token, resolver_url=url, environment=resolved_env)
 
     if found_binary:
-        return ModeConfig("local", binary=found_binary, resolver_url=url)
+        return ModeConfig("local", binary=found_binary, resolver_url=url, environment=resolved_env)
     if found_token:
-        return ModeConfig("cloud", token=found_token, resolver_url=url)
+        return ModeConfig("cloud", token=found_token, resolver_url=url, environment=resolved_env)
 
     raise ConfigurationError(
         "no AgentSecrets mode is available. Install the agentsecrets CLI for local mode, "
