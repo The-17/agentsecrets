@@ -186,11 +186,19 @@ export class LocalHelperTransport {
     };
   }
 
-  activeEnvironment(cwd?: string): string {
+  activeEnvironment(cwd?: string, expected?: string): string {
     const effectiveCwd = cwd ?? this.cwd;
     const cacheKey = effectiveCwd ?? "";
     const cached = this.environmentCache.get(cacheKey);
-    if (cached !== undefined && Date.now() - cached.at < 60_000) {
+    // A cached value is only safe to reuse when no assertion is being made,
+    // or when it still matches the assertion. Otherwise the local guard could
+    // check staging while the call resolves against a freshly selected
+    // production environment.
+    if (
+      cached !== undefined &&
+      Date.now() - cached.at < 60_000 &&
+      (expected === undefined || cached.value === expected)
+    ) {
       return cached.value;
     }
 
@@ -367,12 +375,19 @@ function setPath(object: Record<string, unknown>, dotted: string, value: string)
   if (parts.length === 0) {
     throw new InvalidRequest("body injection requires a non-empty JSON path");
   }
+  // A dotted path is model-supplied. Object.prototype is a plain object, so
+  // isRecord() accepts it and "__proto__" would write to the prototype of
+  // every object in the host. Reject those segments before touching cursor.
+  const reserved = new Set(["__proto__", "constructor", "prototype"]);
+  if (parts.some((part) => reserved.has(part))) {
+    throw new InvalidRequest("body injection path contains a reserved segment");
+  }
 
   let cursor: Record<string, unknown> = object;
   for (const part of parts.slice(0, -1)) {
     const current = cursor[part];
     if (!isRecord(current)) {
-      const next: Record<string, unknown> = {};
+      const next: Record<string, unknown> = Object.create(null);
       cursor[part] = next;
       cursor = next;
     } else {

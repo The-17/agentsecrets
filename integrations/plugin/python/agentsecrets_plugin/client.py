@@ -41,7 +41,9 @@ class AgentSecretsClient:
         )
         self._mode = config.mode
         if config.mode == "local":
-            self._transport = LocalHelperTransport(config.binary or "", timeout=timeout)
+            self._transport = LocalHelperTransport(
+                config.binary or "", timeout=timeout, token=config.token
+            )
         else:
             self._transport = CloudResolverTransport(
                 config.token or "",

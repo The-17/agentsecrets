@@ -21,6 +21,7 @@ from agentsecrets_plugin.transports import (
     CloudResolverTransport,
     LocalHelperTransport,
     MAX_RESPONSE_BYTES,
+    _read_error,
     build_resolve_payload,
 )
 
@@ -335,6 +336,43 @@ class CloudResolverTransportTests(unittest.TestCase):
                     transport.call(
                         CallRequest(url="https://api.example.com", injections={"bearer": "KEY"})
                     )
+
+    def test_error_body_is_buffered_under_a_cap(self) -> None:
+        class HugeErrorBody:
+            def __init__(self) -> None:
+                self.reads = 0
+
+            def read(self, size: int = -1) -> bytes:  # noqa: ARG002
+                self.reads += 1
+                return b"A" * 65536
+
+            def close(self) -> None:
+                pass
+
+        body = HugeErrorBody()
+        err = urllib.error.HTTPError("https://resolver.example", 500, "boom", {}, body)
+        self.assertEqual(_read_error(err), "")
+        self.assertGreaterEqual(body.reads, 2)
+
+    def test_local_helper_redacts_resolved_token(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "helper.py"
+            script.write_text(
+                "import sys\n"
+                "sys.stderr.write('failed with secret-token-value')\n"
+                "raise SystemExit(1)\n",
+                encoding="utf-8",
+            )
+            transport = LocalHelperTransport(
+                sys.executable,
+                args=[str(script)],
+                status_args=[str(script), "mcp", "status"],
+                token="secret-token-value",
+            )
+            with self.assertRaises(TransportError) as ctx:
+                transport._run([sys.executable, str(script)], "{}", 5.0, None)
+            self.assertNotIn("secret-token-value", str(ctx.exception))
+            self.assertIn("[REDACTED]", str(ctx.exception))
 
     def test_refuses_oversized_body(self) -> None:
         huge = b"A" * (MAX_RESPONSE_BYTES + 1024)

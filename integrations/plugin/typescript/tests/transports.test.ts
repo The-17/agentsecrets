@@ -143,6 +143,55 @@ test("local helper reports its active environment", async () => {
   });
 });
 
+test("body injection path cannot write to Object.prototype", () => {
+  // The vulnerable path is cloud payload construction, which replaces dotted
+  // targets into a parsed JSON body before the request reaches the resolver.
+  assert.throws(
+    () =>
+      buildResolvePayload(
+        normalizeRequest({
+          url: "https://api.example.com",
+          injections: { "body:__proto__.polluted": "STRIPE_KEY" },
+          headers: {},
+          body: '{"hello":"world"}',
+        }),
+      ),
+    /reserved segment/,
+  );
+  assert.equal((Object.prototype as Record<string, unknown>)["polluted"], undefined);
+});
+
+test("an asserted environment is never satisfied by a stale cache entry", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "agentsecrets-plugin-"));
+  const script = join(directory, "helper.mjs");
+  writeFileSync(
+    script,
+    `
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+const counter = ${JSON.stringify(script + ".count")};
+let n = existsSync(counter) ? Number(readFileSync(counter, "utf8")) : 0;
+n += 1;
+writeFileSync(counter, String(n));
+const active = n === 1 ? "staging" : "production";
+console.log(JSON.stringify({ ok: true, data: { environment: { active, source: "test" } } }));
+`,
+    "utf8",
+  );
+  try {
+    const transport = new LocalHelperTransport({
+      binary: process.execPath,
+      args: [script],
+      statusArgs: [script, "mcp", "status"],
+    });
+    assert.equal(transport.activeEnvironment(undefined, "staging"), "staging");
+    // The first value is cached, but the assertion for production must force
+    // a fresh status read instead of accepting the stale staging value.
+    assert.equal(transport.activeEnvironment(undefined, "production"), "production");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("environment mismatch fails before the proxy call", async () => {
   const directory = mkdtempSync(join(tmpdir(), "agentsecrets-plugin-"));
   const marker = join(directory, "called.txt");

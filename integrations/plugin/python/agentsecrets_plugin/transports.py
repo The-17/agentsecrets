@@ -119,7 +119,9 @@ class LocalHelperTransport:
         cwd: Optional[str] = None,
         env: Optional[Mapping[str, str]] = None,
         environment_ttl: float = 60.0,
+        token: Optional[str] = None,
     ) -> None:
+        self._token = token
         self._binary = binary
         self._args = tuple(args)
         self._status_args = tuple(status_args)
@@ -154,7 +156,7 @@ class LocalHelperTransport:
 
         stdout = (completed.stdout or "").strip()
         stderr = (completed.stderr or "").strip()
-        token = self._env.get("AGENTSECRETS_TOKEN")
+        token = self._token
         if completed.returncode != 0 and not stdout:
             raise TransportError(
                 _sanitize(
@@ -395,9 +397,11 @@ def _set_path(obj: dict[str, Any], dotted: str, value: str) -> None:
 
 
 def _read_error(exc: urllib.error.HTTPError) -> str:
+    # Error and redirect bodies are attacker-influenced too. Buffer them under
+    # the same cap as the success path instead of reading without a limit.
     try:
-        raw = exc.read().decode("utf-8", errors="replace")
-    except Exception:  # pragma: no cover - defensive
+        raw = _read_capped(exc, max_bytes=65536).decode("utf-8", errors="replace")
+    except (OSError, TransportError):  # pragma: no cover - defensive
         return ""
     try:
         decoded = json.loads(raw)

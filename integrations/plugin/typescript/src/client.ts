@@ -60,7 +60,7 @@ export class AgentSecretsClient {
     const normalized = normalizeRequest(request);
 
     if (normalized.environment !== undefined && this.transport instanceof LocalHelperTransport) {
-      const active = this.transport.activeEnvironment(normalized.path);
+      const active = this.transport.activeEnvironment(normalized.path, normalized.environment);
       if (active !== normalized.environment) {
         throw new InvalidRequest(
           `requested environment ${JSON.stringify(normalized.environment)} but the active CLI ` +
