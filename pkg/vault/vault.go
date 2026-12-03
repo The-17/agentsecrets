@@ -703,6 +703,26 @@ func (v *Vault) EnvelopeTypes() []string {
 // BumpVersion increments the optimistic-concurrency version.
 func (v *Vault) BumpVersion() { v.VaultVersion++ }
 
+// Clone returns a deep enough copy to mutate a vault for an upload attempt.
+// Each envelope is copied by value, so a failed upload leaves the caller's
+// record and its expected version untouched.
+func (v *Vault) Clone() *Vault {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	c.Envelopes = append([]Envelope(nil), v.Envelopes...)
+	if v.Bridge != nil {
+		b := *v.Bridge
+		c.Bridge = &b
+	}
+	if v.Proof != nil {
+		p := *v.Proof
+		c.Proof = &p
+	}
+	return &c
+}
+
 // ConfirmRecovery marks the recovery key as saved.
 func (v *Vault) ConfirmRecovery() { v.RecoveryConfirmed = true }
 
