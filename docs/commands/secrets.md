@@ -7,7 +7,7 @@
 ```
 agentsecrets secrets list [--project <name>] [--env <env>]
 agentsecrets secrets get <KEY> [--env <env>]
-agentsecrets secrets set <KEY=value> [KEY=value...] [--env <env>]
+agentsecrets secrets set <KEY=value> [KEY=value...] [--env <env>] [--allowlist-hosts <host>...]
 agentsecrets secrets delete <KEY> [--env <env>]
 agentsecrets secrets pull [--force] [--env <env>]
 agentsecrets secrets push [--env <env>]
@@ -59,6 +59,22 @@ agentsecrets secrets set STRIPE_KEY=sk_live_51H... DATABASE_URL=postgresql://use
 4. If StorageMode is Keychain, also writes the value to the OS keychain
 
 The API only ever receives and stores the ciphertext. It cannot decrypt.
+
+### Authorising hosts for a secret
+
+A secret alone does not make a domain reachable. Add a host to the workspace
+allowlist before an agent can send that secret to it. The separate command is
+`agentsecrets workspace allowlist add <domain>`. To do both in one step, use
+`--allowlist-hosts` with `secrets set`:
+
+```bash
+agentsecrets secrets set STRIPE_KEY --allowlist-hosts api.stripe.com
+```
+
+This stores the secret, then calls the same allowlist path as
+`workspace allowlist add`. It requires workspace admin rights and the local
+password prompt. If the allowlist step fails, the secret is already stored;
+run `agentsecrets workspace allowlist add` for the host before using it.
 
 ### Naming Conventions
 
