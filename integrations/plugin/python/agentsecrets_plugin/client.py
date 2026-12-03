@@ -24,6 +24,7 @@ class AgentSecretsClient:
         token: Optional[str] = None,
         token_file: Optional[str] = None,
         resolver_url: Optional[str] = None,
+        settings_file: Optional[str] = None,
         timeout: float = 60.0,
         transport: Optional[Any] = None,
     ) -> None:
@@ -38,6 +39,7 @@ class AgentSecretsClient:
             token=token,
             token_file=token_file,
             resolver_url=resolver_url,
+            settings_file=settings_file,
         )
         self._mode = config.mode
         if config.mode == "local":
