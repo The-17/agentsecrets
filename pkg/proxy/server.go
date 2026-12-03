@@ -37,6 +37,20 @@ type Server struct {
 	// a client that cannot persist the new token can ask the daemon to put the
 	// old one back, instead of leaving the two stores permanently divergent.
 	previousToken string
+
+	// healthToken is the per-instance token written to the 0600 PID file at
+	// startup. It is separate from the session token: /health must prove the
+	// caller can read the PID file before it reveals daemon state or accepts
+	// the caller as this proxy instance. It is set once before Start and never
+	// rotated, so no lock is needed on the hot path.
+	healthToken string
+}
+
+// SetHealthToken installs the per-instance token for /health. Only the long
+// running proxy has one; transient proxies are discovered in-process and do
+// not expose a PID file.
+func (s *Server) SetHealthToken(token string) {
+	s.healthToken = token
 }
 
 // GetSessionToken returns the current session token ("" when unset).
@@ -192,8 +206,20 @@ func runPeriodic(ctx context.Context, interval time.Duration, fn func() error) {
 	}
 }
 
-// handleHealth is a simple health check endpoint.
+// handleHealth reports daemon state only to a caller that can read the
+// instance token from the 0600 PID file. Without that check a process that
+// plants a PID file and a loopback listener can pose as this proxy.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if s.healthToken == "" {
+		writeError(w, http.StatusServiceUnavailable, "proxy health token is not initialized")
+		return
+	}
+	provided := r.Header.Get(HealthTokenHeader)
+	if subtle.ConstantTimeCompare([]byte(provided), []byte(s.healthToken)) != 1 {
+		writeError(w, http.StatusUnauthorized, "Invalid or missing health token")
+		return
+	}
+
 	lastSync, revoked := s.Engine.GetState()
 
 	w.Header().Set("Content-Type", "application/json")

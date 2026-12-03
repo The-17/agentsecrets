@@ -182,10 +182,14 @@ func runProxyStart(cmd *cobra.Command, args []string) error {
 	server := proxy.NewServer(proxyPort, engine)
 	server.SetSessionToken(sessionToken)
 
-	// Write PID file for proxy status
-	if err := proxy.WritePIDFile(proxyPort); err != nil {
+	// Write the per-instance health token to the 0600 PID file, then give the
+	// same token to the server. A client can prove it is talking to this proxy
+	// before discovering state or sending session material.
+	healthToken, err := proxy.WritePIDFile(proxyPort)
+	if err != nil {
 		return fmt.Errorf("proxy is listening on port %d but its PID file could not be written: %w; status, stop and approve cannot find it", proxyPort, err)
 	}
+	server.SetHealthToken(healthToken)
 	defer proxy.RemovePIDFile()
 
 	ui.Success(fmt.Sprintf("\nProxy listening on http://localhost:%d/proxy", proxyPort))
@@ -212,7 +216,7 @@ func runProxyStatus(cmd *cobra.Command, args []string) error {
 	ui.Divider()
 
 	// Read PID file for running state
-	pid, startTime, port, err := proxy.ReadPIDFile()
+	pid, startTime, port, _, err := proxy.ReadPIDFile()
 	if err != nil {
 		ui.StatusRow("Proxy status:", ui.ErrorStyle.Render("not running"))
 	} else if !proxy.IsProcessAlive(pid) {
@@ -231,9 +235,13 @@ func runProxyStatus(cmd *cobra.Command, args []string) error {
 			ui.StatusRow("Uptime:", formatUptime(startTime))
 
 			// Try to fetch live metrics from /health
-			healthURL := fmt.Sprintf("http://127.0.0.1:%d/health", port)
 			client := &http.Client{Timeout: 1 * time.Second}
-			resp, err := client.Get(healthURL)
+			healthReq, healthErr := proxy.HealthRequest(port)
+			var resp *http.Response
+			if healthErr == nil {
+				resp, healthErr = client.Do(healthReq)
+			}
+			err = healthErr
 			if err == nil {
 				defer resp.Body.Close()
 				var health struct {
@@ -287,7 +295,7 @@ func runProxyStatus(cmd *cobra.Command, args []string) error {
 }
 
 func runProxyStop(cmd *cobra.Command, args []string) error {
-	pid, _, _, err := proxy.ReadPIDFile()
+	pid, _, _, _, err := proxy.ReadPIDFile()
 	if err != nil {
 		ui.Info("No running proxy found (no PID file).")
 		return nil
@@ -331,7 +339,7 @@ func runProxyStop(cmd *cobra.Command, args []string) error {
 func runProxySync(cmd *cobra.Command, args []string) error {
 	// Determine port from PID file or default
 	port := 8765
-	_, _, pidPort, err := proxy.ReadPIDFile()
+	_, _, pidPort, _, err := proxy.ReadPIDFile()
 	if err == nil && pidPort > 0 {
 		port = pidPort
 	}
@@ -460,7 +468,7 @@ func runProxyApprove(cmd *cobra.Command, args []string) error {
 	}
 
 	// Read PID file to determine running proxy port
-	_, _, port, err := proxy.ReadPIDFile()
+	_, _, port, _, err := proxy.ReadPIDFile()
 	if err != nil {
 		return fmt.Errorf("proxy does not appear to be running — start it first with 'agentsecrets proxy start'")
 	}
@@ -576,7 +584,7 @@ func runProxyRotateSession(cmd *cobra.Command, args []string) error {
 	ui.Divider()
 
 	port := 8765
-	_, _, pidPort, err := proxy.ReadPIDFile()
+	_, _, pidPort, _, err := proxy.ReadPIDFile()
 	if err == nil && pidPort > 0 {
 		port = pidPort
 	}

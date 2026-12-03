@@ -17,6 +17,11 @@ import (
 	"github.com/The-17/agentsecrets/pkg/config"
 )
 
+// HealthTokenHeader carries the per-instance token that proves a /health
+// caller can read the 0600 PID file. It is not a user credential: any local
+// process that can read the PID file is already trusted with proxy discovery.
+const HealthTokenHeader = "X-AS-Health-Token"
+
 // PIDFilePath returns the path to the proxy PID file (~/.agentsecrets/proxy.pid).
 func PIDFilePath() (string, error) {
 	home, err := os.UserHomeDir()
@@ -26,14 +31,23 @@ func PIDFilePath() (string, error) {
 	return filepath.Join(home, ".agentsecrets", "proxy.pid"), nil
 }
 
-// WritePIDFile writes the current PID and start time to the PID file.
-func WritePIDFile(port int) error {
+// WritePIDFile writes the current PID, start time, port and a fresh instance
+// health token to the PID file. The token lets a client prove it is talking to
+// the proxy instance named by the file before sending any session material.
+func WritePIDFile(port int) (string, error) {
+	token, err := GenerateSessionToken()
+	if err != nil {
+		return "", err
+	}
 	path, err := PIDFilePath()
 	if err != nil {
-		return err
+		return "", err
 	}
-	data := fmt.Sprintf("%d\n%d\n%d", os.Getpid(), time.Now().Unix(), port)
-	return os.WriteFile(path, []byte(data), 0600)
+	data := fmt.Sprintf("%d\n%d\n%d\n%s", os.Getpid(), time.Now().Unix(), port, token)
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		return "", err
+	}
+	return token, nil
 }
 
 // RemovePIDFile cleans up the PID file on shutdown.
@@ -45,68 +59,92 @@ func RemovePIDFile() {
 	os.Remove(path)
 }
 
-// ReadPIDFile reads the PID, start time, and port from the PID file.
-func ReadPIDFile() (pid int, startTime time.Time, port int, err error) {
+// ReadPIDFile reads the PID, start time, port and instance health token from
+// the PID file. A file without the token belongs to an older proxy and is
+// treated as untrusted for discovery.
+func ReadPIDFile() (pid int, startTime time.Time, port int, healthToken string, err error) {
 	path, err := PIDFilePath()
 	if err != nil {
-		return 0, time.Time{}, 0, err
+		return 0, time.Time{}, 0, "", err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0, time.Time{}, 0, err
+		return 0, time.Time{}, 0, "", err
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	if len(lines) < 3 {
-		return 0, time.Time{}, 0, fmt.Errorf("invalid PID file format")
+		return 0, time.Time{}, 0, "", fmt.Errorf("invalid PID file format")
+	}
+	if len(lines) >= 4 {
+		healthToken = strings.TrimSpace(lines[3])
 	}
 	pid, err = strconv.Atoi(lines[0])
 	if err != nil {
-		return 0, time.Time{}, 0, fmt.Errorf("invalid PID: %w", err)
+		return 0, time.Time{}, 0, "", fmt.Errorf("invalid PID: %w", err)
 	}
 	ts, err := strconv.ParseInt(lines[1], 10, 64)
 	if err != nil {
-		return 0, time.Time{}, 0, fmt.Errorf("invalid timestamp: %w", err)
+		return 0, time.Time{}, 0, "", fmt.Errorf("invalid timestamp: %w", err)
 	}
 	port, err = strconv.Atoi(lines[2])
 	if err != nil {
-		return 0, time.Time{}, 0, fmt.Errorf("invalid port: %w", err)
+		return 0, time.Time{}, 0, "", fmt.Errorf("invalid port: %w", err)
 	}
-	return pid, time.Unix(ts, 0), port, nil
+	return pid, time.Unix(ts, 0), port, healthToken, nil
 }
 
-// IsProxyRunning checks if a proxy process is alive AND responsive.
-// It verifies the PID file, process liveness, and performs an HTTP /health check
-// (falling back to a TCP dial).
+// HealthRequest builds an authenticated GET to /health on the running proxy.
+// The token comes only from the 0600 PID file; there is no ambient credential.
+func HealthRequest(port int) (*http.Request, error) {
+	_, _, _, token, err := ReadPIDFile()
+	if err != nil {
+		return nil, err
+	}
+	if token == "" {
+		return nil, fmt.Errorf("PID file has no instance health token; restart the proxy")
+	}
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/health", port), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set(HealthTokenHeader, token)
+	return req, nil
+}
+
+// IsProxyRunning checks if a proxy process is alive AND responsive. It verifies
+// the PID file, process liveness, and performs an authenticated /health check.
+// A planted listener that merely answers 200 cannot impersonate the proxy, and
+// there is deliberately no TCP-dial fallback.
 // IMPORTANT: Read-only queries must NEVER delete the PID file on probe failure.
 // Removing the PID file is strictly reserved for the server's own shutdown or
 // explicit stop commands.
 func IsProxyRunning() (pid int, port int, running bool) {
-	var err error
-	var startTime time.Time
-	pid, startTime, port, err = ReadPIDFile()
-	if err != nil {
+	pid, _, port, healthToken, err := ReadPIDFile()
+	if err != nil || healthToken == "" {
 		return 0, 0, false
 	}
-	_ = startTime
-
 	if !IsProcessAlive(pid) {
 		return 0, 0, false
 	}
 
-	// Authoritative check: the endpoint must answer with our health envelope.
-	// A bare TCP listener on the recorded port is not a running proxy.
+	req, err := HealthRequest(port)
+	if err != nil {
+		return 0, 0, false
+	}
 	healthClient := &http.Client{Timeout: 500 * time.Millisecond}
-	resp, err := healthClient.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
-	if err == nil {
-		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
-			var health struct {
-				Status string `json:"status"`
-			}
-			if err := json.NewDecoder(resp.Body).Decode(&health); err == nil && health.Status == "ok" {
-				return pid, port, true
-			}
-		}
+	resp, err := healthClient.Do(req)
+	if err != nil {
+		return 0, 0, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, 0, false
+	}
+	var health struct {
+		Status string `json:"status"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&health); err == nil && health.Status == "ok" {
+		return pid, port, true
 	}
 	return 0, 0, false
 }
