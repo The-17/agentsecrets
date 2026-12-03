@@ -5,7 +5,9 @@ package keychainauth
 import (
 	"net"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -50,5 +52,32 @@ func TestVerifyDaemonPeerAcceptsInstalledBinary(t *testing.T) {
 	}
 	if err := verifyDaemonPeer(client, filepath.Join(t.TempDir(), "missing"), want); err == nil {
 		t.Fatal("a missing expected path must fail")
+	}
+}
+
+// TestVerifyServiceAccountPeer covers the system-install case. A daemon that
+// runs as root or as the keychain-auth account must be accepted, and any other
+// user must be refused, because /proc/<pid>/exe is unreadable across users.
+func TestVerifyServiceAccountPeer(t *testing.T) {
+	if err := verifyServiceAccountPeer(0); err != nil {
+		t.Fatalf("root daemon must be accepted: %v", err)
+	}
+
+	u, lookupErr := user.Lookup("keychain-auth")
+	if lookupErr != nil {
+		if err := verifyServiceAccountPeer(424242); err == nil {
+			t.Fatal("a non-root peer must be refused when no service account exists")
+		}
+		return
+	}
+	kuid, err := strconv.ParseUint(u.Uid, 10, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyServiceAccountPeer(uint32(kuid)); err != nil {
+		t.Fatalf("the keychain-auth service account must be accepted: %v", err)
+	}
+	if err := verifyServiceAccountPeer(uint32(kuid) + 424242); err == nil {
+		t.Fatal("an unrelated uid must be refused")
 	}
 }
