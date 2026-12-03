@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -11,10 +12,76 @@ from agentsecrets_plugin.env import (
     NEVER_FORWARD,
     build_child_env,
     find_binary,
+    read_settings_mode,
     read_token,
     resolve_mode,
+    settings_path,
 )
 from agentsecrets_plugin.errors import ConfigurationError
+
+
+class SettingsTests(unittest.TestCase):
+    def _write(self, path: Path, data: dict) -> None:
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_persisted_cloud_setting_selects_cloud(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}, clear=True), mock.patch(
+            "agentsecrets_plugin.env.shutil.which", return_value=None
+        ):
+            settings = Path(tmp) / "config.json"
+            self._write(settings, {"default_mode": "cloud"})
+            config = resolve_mode(token="workload-token", settings_file=str(settings))
+        self.assertEqual(config.mode, "cloud")
+
+    def test_persisted_local_setting_beats_ambient_token(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}, clear=True):
+            settings = Path(tmp) / "config.json"
+            self._write(settings, {"mode": "local"})
+            binary = Path(tmp) / "agentsecrets"
+            binary.write_text("", encoding="utf-8")
+            config = resolve_mode(
+                binary=str(binary), token="workload-token", settings_file=str(settings)
+            )
+        self.assertEqual(config.mode, "local")
+
+    def test_environment_overrides_persisted_setting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {"AGENTSECRETS_MODE": "cloud"}, clear=True
+        ), mock.patch("agentsecrets_plugin.env.shutil.which", return_value=None):
+            settings = Path(tmp) / "config.json"
+            self._write(settings, {"default_mode": "local"})
+            config = resolve_mode(token="workload-token", settings_file=str(settings))
+        self.assertEqual(config.mode, "cloud")
+
+    def test_conflicting_environment_modes_fail_closed(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {"AGENTSECRETS_MODE": "cloud", "AGENTSECRETS_PLUGIN_MODE": "local"},
+            clear=True,
+        ):
+            with self.assertRaises(ConfigurationError):
+                resolve_mode(token="workload-token")
+
+    def test_settings_file_from_environment_is_used(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ,
+            {"AGENTSECRETS_SETTINGS_FILE": str(Path(tmp) / "config.json")},
+            clear=True,
+        ), mock.patch("agentsecrets_plugin.env.shutil.which", return_value=None):
+            self._write(Path(tmp) / "config.json", {"default_mode": "cloud"})
+            config = resolve_mode(token="workload-token")
+            self.assertEqual(settings_path(), Path(tmp) / "config.json")
+        self.assertEqual(config.mode, "cloud")
+
+    def test_invalid_or_malformed_settings_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}, clear=True):
+            settings = Path(tmp) / "config.json"
+            settings.write_text("not json", encoding="utf-8")
+            with self.assertRaises(ConfigurationError):
+                read_settings_mode(str(settings))
+            self._write(settings, {"default_mode": "sideways"})
+            with self.assertRaises(ConfigurationError):
+                read_settings_mode(str(settings))
 
 
 class ChildEnvTests(unittest.TestCase):
@@ -29,7 +96,9 @@ class ChildEnvTests(unittest.TestCase):
                 "AGENTSECRETS_TOKEN": "workload-token",
                 "AGENTSECRETS_TOKEN_FILE": "/tmp/token",
                 "AGENTSECRETS_USE_CLOUD": "1",
+                "AGENTSECRETS_MODE": "cloud",
                 "AGENTSECRETS_PLUGIN_MODE": "cloud",
+                "AGENTSECRETS_SETTINGS_FILE": "/tmp/settings.json",
                 "AGENTSECRETS_BINARY": "/bin/agentsecrets",
                 "UNRELATED_SECRET": "nope",
             },
