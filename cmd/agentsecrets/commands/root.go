@@ -301,6 +301,7 @@ func init() {
 	rootCmd.AddCommand(docsCmd)
 	rootCmd.AddCommand(migrateCmd)
 	rootCmd.AddCommand(modeCmd)
+	rootCmd.AddCommand(deployCmd)
 }
 
 // ensureSudoCached makes sure a sudo credential is cached before a spinner
