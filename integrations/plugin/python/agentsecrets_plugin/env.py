@@ -18,7 +18,11 @@ from .errors import ConfigurationError
 DEFAULT_RESOLVER_URL = "https://resolver.agentsecrets.tech"
 MODES = ("local", "cloud")
 SETTINGS_FILE_ENV = "AGENTSECRETS_SETTINGS_FILE"
-PROJECT_SETTINGS_FILES = (".agentsecrets/settings.json", "agentsecrets.json")
+PROJECT_SETTINGS_FILES = (
+    ".agentsecrets/settings.json",
+    "agentsecrets.json",
+    ".agentsecrets/project.json",
+)
 
 # Variables the helper may legitimately need. The cloud workload token and
 # the use-cloud switch are deliberately absent.
@@ -118,9 +122,10 @@ def settings_path(explicit: Optional[str] = None) -> Path:
     """Path to the settings file.
 
     A developer sets the project's mode once in the codebase. The SDK checks
-    .agentsecrets/settings.json and agentsecrets.json in the working directory,
-    then the CLI's global config. AGENTSECRETS_SETTINGS_FILE supports a mounted
-    container config and takes precedence over every discovery path.
+    .agentsecrets/settings.json, agentsecrets.json, and the CLI's
+    .agentsecrets/project.json in the working directory, then the global
+    config. AGENTSECRETS_SETTINGS_FILE supports a mounted container config and
+    takes precedence over every discovery path.
     """
     value = (explicit or os.environ.get(SETTINGS_FILE_ENV) or "").strip()
     if value:
