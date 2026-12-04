@@ -44,6 +44,13 @@ func TestFromError(t *testing.T) {
 		t.Errorf("Expected network ErrConnection, got %s", netErr.Code)
 	}
 
+	// A resolver outage reaches the renderer wrapped with request context.
+	// The direct type assertion used to miss it and report AUTH-401.
+	wrappedNet := fmt.Errorf("network error contacting cloud resolver: %w", &mockNetError{err: "unreachable", timeout: false})
+	if got := FromError(wrappedNet); got.Code != ErrConnection {
+		t.Errorf("FromError(wrapped net.Error) = %s, want %s", got.Code, ErrConnection)
+	}
+
 	permErr := FromError(os.ErrPermission)
 	if permErr.Code != ErrPermissionDenied {
 		t.Errorf("Expected permission ErrPermissionDenied, got %s", permErr.Code)
