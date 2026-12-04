@@ -106,6 +106,28 @@ class SettingsTests(unittest.TestCase):
             config = resolve_mode(token="workload-token")
         self.assertEqual(config.mode, "cloud")
 
+    def test_cli_project_json_is_discovered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}, clear=True), mock.patch(
+            "agentsecrets_plugin.env.Path.cwd", return_value=Path(tmp)
+        ), mock.patch("agentsecrets_plugin.env.shutil.which", return_value=None):
+            token_file = Path(tmp) / "token"
+            token_file.write_text("file-token\n", encoding="utf-8")
+            project = Path(tmp) / ".agentsecrets" / "project.json"
+            project.parent.mkdir(parents=True)
+            self._write(
+                project,
+                {
+                    "project_id": "proj-1",
+                    "mode": "cloud",
+                    "environment": "production",
+                    "token_file": str(token_file),
+                },
+            )
+            config = resolve_mode()
+        self.assertEqual(config.mode, "cloud")
+        self.assertEqual(config.environment, "production")
+        self.assertEqual(config.token, "file-token")
+
     def test_project_local_setting_uses_binary_and_ignores_ambient_token(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}, clear=True), mock.patch(
             "agentsecrets_plugin.env.Path.cwd", return_value=Path(tmp)
