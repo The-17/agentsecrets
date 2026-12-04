@@ -117,8 +117,10 @@ func FromError(err error) *CLIError {
 		return New(ErrForbidden, "keychain-auth denied this request", err)
 	}
 
-	// Network failures
-	if netErr, ok := err.(net.Error); ok {
+	// Network failures. A URL error is normally wrapped with context by the
+	// caller, so use errors.As rather than a top-level type assertion.
+	var netErr net.Error
+	if stderrors.As(err, &netErr) {
 		if netErr.Timeout() {
 			return New(ErrConnectionTimeout, "Network request timed out", err)
 		}
