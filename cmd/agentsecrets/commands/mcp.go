@@ -53,7 +53,7 @@ const mcpBridgePackage = "@the-17/agentsecrets-mcp"
 
 var mcpInstallCmd = &cobra.Command{
 	Use:   "install",
-	Short: "Auto-configure Claude Desktop, Cursor, and OpenClaw to use AgentSecrets",
+	Short: "Configure supported AI clients to use AgentSecrets",
 	Long: `Automatically detect Claude Desktop, Cursor, and OpenClaw installations and
 	configure them to use AgentSecrets.
 
@@ -67,15 +67,17 @@ var mcpInstallCmd = &cobra.Command{
 
 	For OpenClaw, this installs the AgentSecrets skill into your skills directory.
 
-	Supported AI tools:
-	- Claude Desktop (macOS, Windows, Linux)
-	- Cursor
-	- OpenClaw`,
+	Supported MCP clients: OpenCode, VS Code, Windsurf, Cline, Zed, Claude
+	Desktop, Cursor, and OpenClaw. Use --print <client> to see a known-good
+	block without writing a file.`,
 	RunE: runMCPInstall,
 }
 
+var mcpPrintClient string
+
 func init() {
 	mcpCmd.AddCommand(mcpInstallCmd)
+	mcpInstallCmd.Flags().StringVar(&mcpPrintClient, "print", "", "Print the config block for one client instead of installing")
 }
 
 // mcpServerEntry returns the mcpServers entry for the AgentSecrets server.
@@ -94,33 +96,31 @@ func runMCPInstall(cmd *cobra.Command, args []string) error {
 		entry["env"] = map[string]string{config.ProjectDirEnv: projRoot}
 	}
 
+	if mcpPrintClient != "" {
+		data, err := printMCPClientConfig(mcpPrintClient, entry)
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(data))
+		return nil
+	}
+
 	installed := 0
-
-	// Try Claude Desktop
-	claudePath := claudeConfigPath()
-	if claudePath != "" {
-		if err := writeMCPConfig(claudePath, "agentsecrets", entry); err != nil {
-			ui.Warning(fmt.Sprintf("Claude Desktop: %v", err))
-		} else {
-			ui.Success("Configured Claude Desktop")
-			installed++
+	for _, client := range mcpClients() {
+		path := client.path()
+		if path == "" {
+			continue
 		}
+		if err := writeMCPClientConfig(path, client.wrap, entry); err != nil {
+			ui.Warning(fmt.Sprintf("%s: %v", client.name, err))
+			continue
+		}
+		ui.Success("Configured " + client.name)
+		installed++
 	}
 
-	// Try Cursor
-	cursorPath := cursorConfigPath()
-	if cursorPath != "" {
-		if err := writeMCPConfig(cursorPath, "agentsecrets", entry); err != nil {
-			ui.Warning(fmt.Sprintf("Cursor: %v", err))
-		} else {
-			ui.Success("Configured Cursor")
-			installed++
-		}
-	}
-
-	// Try OpenClaw
-	oclawPath := openclawSkillsPath()
-	if oclawPath != "" {
+	// OpenClaw, Claude Code and Codex use skills, not MCP config files.
+	if oclawPath := openclawSkillsPath(); oclawPath != "" {
 		if err := installOpenClawSkill(oclawPath); err != nil {
 			ui.Warning(fmt.Sprintf("OpenClaw: %v", err))
 		} else {
@@ -128,34 +128,30 @@ func runMCPInstall(cmd *cobra.Command, args []string) error {
 			installed++
 		}
 	}
-
-	// Try Claude Code and Codex skills directories. Both use the standard
-	// SKILL.md layout, so both install from the one shared source.
-	for _, c := range []struct {
+	for _, skill := range []struct {
 		name string
 		path string
 	}{
 		{"Claude Code", claudeCodeSkillsPath()},
 		{"Codex", codexSkillsPath()},
 	} {
-		if c.path == "" {
+		if skill.path == "" {
 			continue
 		}
-		if err := installSkillFiles(c.path); err != nil {
-			ui.Warning(fmt.Sprintf("%s: %v", c.name, err))
+		if err := installSkillFiles(skill.path); err != nil {
+			ui.Warning(fmt.Sprintf("%s: %v", skill.name, err))
 		} else {
-			ui.Success(fmt.Sprintf("Installed %s skill", c.name))
+			ui.Success("Installed " + skill.name + " skill")
 			installed++
 		}
 	}
 
 	if installed == 0 {
-		ui.Warning("No supported AI tools detected (Claude Desktop, Cursor, OpenClaw, Claude Code, Codex).")
-		ui.Info("Add this to your MCP client config:")
-		pretty, _ := json.MarshalIndent(map[string]interface{}{
-			"mcpServers": map[string]interface{}{"agentsecrets": entry},
-		}, "", "  ")
-		fmt.Printf("\n%s\n\n", pretty)
+		ui.Warning("No supported AI clients detected.")
+		if data, err := printMCPClientConfig("opencode", entry); err == nil {
+			ui.Info("OpenCode config shape:")
+			fmt.Printf("\n%s\n\n", data)
+		}
 		return nil
 	}
 

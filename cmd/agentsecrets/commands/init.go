@@ -475,7 +475,7 @@ func writeWorkflowFile() error {
 			return err
 		}
 	}
-	return nil
+	return writeAgentInstructionPointers()
 }
 
 // updateGitignore keeps the wrapper setup path aligned with the write path.
