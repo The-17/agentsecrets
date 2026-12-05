@@ -114,6 +114,9 @@ func appendSystemChecks(report *keychainauth.Report) {
 
 	// Active project.
 	appendProjectCheck(report)
+
+	// Agent integration. Onboarding is not finished until an agent can call.
+	appendMCPCheck(report)
 }
 
 func appendWorkspaceCheck(report *keychainauth.Report, wsList []workspaces.Workspace) {
