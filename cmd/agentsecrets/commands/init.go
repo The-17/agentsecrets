@@ -36,7 +36,7 @@ var initCmd = &cobra.Command{
 	1. Creates ~/.agentsecrets/ (global config)
 	2. Creates .agentsecrets/ (project config in current directory)
 	3. Creates .agent/workflows/agentsecrets.md (teaches AI assistants to use AgentSecrets)
-	4. Prompts to select server (Cloud or Self-Hosted)
+	4. Uses the official AgentSecrets server; use --server for self-hosted
 	5. Prompts to create account or login
 	6. Generates encryption keypair (for new accounts)
 	7. Stores credentials securely
@@ -82,30 +82,11 @@ func runInit(cmd *cobra.Command, args []string) error {
 				return fmt.Errorf("failed to initialize global config: %w", err)
 			}
 
-			// Server target selection if not explicitly passed
+			// The official AgentSecrets server is the default. Self-hosted
+			// users pass --server; a first-time user should not have to choose
+			// an infrastructure option before their first credential call.
 			if !cmd.Flags().Changed("server") {
-				var serverChoice string
-				err := huh.NewSelect[string]().
-					Title("Where is your AgentSecrets backend located?").
-					Options(
-						huh.NewOption("1. AgentSecrets Server (The Seventeen Engineering)", "default"),
-						huh.NewOption("2. Self-Hosted Server (Custom URL)", "selfhost"),
-					).
-					Value(&serverChoice).
-					Run()
-
-				if err == nil && serverChoice == "selfhost" {
-					var customURL string
-					_ = huh.NewInput().
-						Title("Enter your self-hosted server URL:").
-						Placeholder("http://localhost:8000 or https://secrets.internal.corp/api").
-						Value(&customURL).
-						Run()
-
-					if customURL != "" {
-						_ = config.SetGlobalServerURL(customURL)
-					}
-				}
+				ui.StatusRowDim("Server:", config.DefaultServerURL)
 			}
 
 			// First-ever run: prompt for storage mode unless flag passed
