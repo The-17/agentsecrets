@@ -3,6 +3,8 @@ package commands
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -219,6 +221,45 @@ func runCall(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("API call failed: %w", err)
 	}
 
+	// Authorize-on-block: a single confirmation turns the guaranteed first
+	// 403 into a retry. Only the allowlist gate is auto-remedied; capability,
+	// policy and scope denials stay hard stops.
+	if callOutput != outputJSON && selection.Mode == gateway.ModeLocal && isAllowlistBlock(result) {
+		host := targetHost(callURL)
+		if host != "" && confirmProceed(false, fmt.Sprintf("Add %s to the workspace allowlist and retry? [y/N]: ", host)) {
+			workspaceID, wsErr := requireWorkspace()
+			if wsErr != nil {
+				return wsErr
+			}
+			if pwErr := verifyPasswordLocally(); pwErr != nil {
+				return pwErr
+			}
+			if addErr := app.Workspaces().AddAllowlist(workspaceID, host); addErr != nil {
+				if strings.Contains(strings.ToLower(addErr.Error()), "403") {
+					return errors.WithSuggestions(errors.ErrForbidden,
+						"workspace admin rights are required to authorize "+host, addErr,
+						"Ask a workspace admin to run: agentsecrets workspace allowlist add "+host)
+				}
+				return fmt.Errorf("authorize %s: %w", host, addErr)
+			}
+			ui.Success("Authorized " + host + ". Retrying.")
+			callStart = time.Now()
+			result, err = gateway.Call(gateway.CallRequest{
+				TargetURL:  callURL,
+				Method:     callMethod,
+				Headers:    headers,
+				Body:       body,
+				Injections: injections,
+				AgentToken: callToken,
+				Expected:   expected,
+			}, selection)
+			durationMs = time.Since(callStart).Milliseconds()
+			if err != nil {
+				return fmt.Errorf("API call failed after allowlist update: %w", err)
+			}
+		}
+	}
+
 	// Structured output: emit the full envelope as a single JSON object on
 	// stdout. Header values are redacted by the engine (redactResponse) exactly
 	// like the body, so this is safe to hand to a programmatic consumer or an AI
@@ -253,6 +294,26 @@ func runCall(cmd *cobra.Command, args []string) error {
 	// Print response (clean stdout for piping)
 	fmt.Printf("HTTP %d\n\n%s\n", result.StatusCode, string(result.Body))
 	return nil
+}
+
+// isAllowlistBlock identifies the one 403 that the caller can fix with an
+// allowlist write. Other denials must remain hard stops.
+func isAllowlistBlock(result *gateway.CallResult) bool {
+	if result == nil || result.StatusCode != http.StatusForbidden {
+		return false
+	}
+	body := strings.ToLower(string(result.Body))
+	return strings.Contains(body, "domain_not_in_allowlist") || strings.Contains(body, "empty_allowlist")
+}
+
+// targetHost returns the hostname of an HTTPS call target for the confirmation
+// prompt. It never returns userinfo or a full URL.
+func targetHost(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }
 
 // resolveCallMode applies the flag layer and asks the router for the rest.
