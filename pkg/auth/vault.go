@@ -34,6 +34,34 @@ type LoginResult struct {
 	// when the session already used OPAQUE, or it would rotate the record on
 	// every login.
 	OpaqueAuthenticated bool
+
+	// pendingVault and pendingVK are in-memory only and are never serialized.
+	// They are set when this session just created the vault, so recovery
+	// confirmation can reuse the derived key instead of running Argon2id again.
+	pendingVault *vault.Vault
+	pendingVK    []byte
+}
+
+// PendingRecovery returns the vault and key from a vault created in this
+// session. It returns nil when the vault was loaded from the server instead.
+// The key is secret material and must never be logged or persisted.
+func (r *LoginResult) PendingRecovery() (*vault.Vault, []byte) {
+	if r == nil {
+		return nil, nil
+	}
+	return r.pendingVault, r.pendingVK
+}
+
+// ClearPendingRecovery drops the in-memory key once confirmation has run.
+func (r *LoginResult) ClearPendingRecovery() {
+	if r == nil {
+		return
+	}
+	r.pendingVault = nil
+	for i := range r.pendingVK {
+		r.pendingVK[i] = 0
+	}
+	r.pendingVK = nil
 }
 
 type vaultEnvelope struct {
@@ -301,6 +329,8 @@ func (s *Service) ensureVault(state *vaultLoginState) error {
 	state.Result.RecoveryKey = vault.EncodeRecoveryKey(material.RecoveryKey)
 	state.Result.VaultCreated = true
 	state.Result.VaultVersion = v.VaultVersion
+	state.Result.pendingVault = v
+	state.Result.pendingVK = material.VK
 	return s.pinVault(v)
 }
 
@@ -405,6 +435,32 @@ func (s *Service) ConfirmRecovery(password string) error {
 		return fmt.Errorf("confirm recovery: %w", err)
 	}
 	if err := s.putVault(v, version); err != nil {
+		return fmt.Errorf("confirm recovery: %w", err)
+	}
+	return s.pinVault(v)
+}
+
+// ConfirmRecoveryPrepared confirms a vault created earlier in this session.
+// It reuses the vault and key already in memory, so it skips the extra vault
+// fetch and Argon2id derivation that ConfirmRecovery needs. expectedVersion is
+// the server version from the vault creation upload.
+func (s *Service) ConfirmRecoveryPrepared(v *vault.Vault, vk []byte, expectedVersion int) error {
+	userID := config.GetUserID()
+	if userID == "" {
+		return fmt.Errorf("confirm recovery: no account id stored; log in again")
+	}
+	if v == nil || len(vk) == 0 {
+		return fmt.Errorf("confirm recovery: prepared vault is unavailable")
+	}
+	if v.RecoveryConfirmed {
+		return nil
+	}
+	v.ConfirmRecovery()
+	v.BumpVersion()
+	if err := v.Sign(userID, vk); err != nil {
+		return fmt.Errorf("confirm recovery: %w", err)
+	}
+	if err := s.putVault(v, expectedVersion); err != nil {
 		return fmt.Errorf("confirm recovery: %w", err)
 	}
 	return s.pinVault(v)

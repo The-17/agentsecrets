@@ -46,7 +46,19 @@ func showVaultResult(result *auth.LoginResult, password string) {
 		return
 	}
 
-	if err := app.Auth().ConfirmRecovery(password); err != nil {
+	var err error
+	if v, vk := result.PendingRecovery(); v != nil && len(vk) > 0 {
+		// The vault was created in this session, so its key is already derived.
+		// Reusing it avoids a second vault fetch and a second Argon2id run.
+		err = app.Auth().ConfirmRecoveryPrepared(v, vk, result.VaultVersion)
+		if err != nil {
+			err = app.Auth().ConfirmRecovery(password)
+		}
+	} else {
+		err = app.Auth().ConfirmRecovery(password)
+	}
+	result.ClearPendingRecovery()
+	if err != nil {
 		ui.Warning(fmt.Sprintf("Could not confirm recovery: %v", err))
 		return
 	}
