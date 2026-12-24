@@ -65,6 +65,8 @@ export interface Ctx {
   server: ServerTarget;
   env: EnvTarget;
   project: ProjectRef | null;
+  /** Active workspace ID when context resolved one. */
+  workspaceId?: string | null;
   /** Proxy port from PID file / env. Null when unknown. Liveness is probed per call. */
   proxyPort: number | null;
   cwd: string;

@@ -43,11 +43,3 @@ export function needResolveToken(creds: Credentials, workspaceHint?: string | nu
   );
 }
 
-export function needWorkspaceKey(creds: Credentials, op: string): Buffer {
-  if (creds.workspaceKey) return creds.workspaceKey;
-  throw new Error(
-    `${op} needs the workspace data key for client-side AES-256-GCM, which is unavailable. ` +
-      'Options: install the CLI (local mode holds keys in the OS keychain), or set ' +
-      'AGENTSECRETS_WORKSPACE_KEY(_FILE) to the base64 32-byte key for headless operation.'
-  );
-}

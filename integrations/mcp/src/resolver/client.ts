@@ -253,6 +253,63 @@ export async function cloudResolve(
   };
 }
 
+/**
+ * Delegate DEK-AES-GCM encryption/decryption to the cloud resolver.
+ *
+ * In cloud mode the bridge is binary-free and holds no workspace data key.
+ * The resolver is the trusted plaintext boundary and already unseals the
+ * workspace DEK with its CEDK private key for resolution. This batch call lets
+ * every key-dependent verb keep its existing control-plane contract while the
+ * DEK never leaves the resolver.
+ */
+export async function cloudTransform(
+  resolverBase: string,
+  jwt: string,
+  workspaceId: string,
+  op: 'encrypt' | 'decrypt',
+  values: string[],
+  timeoutMs = 30000
+): Promise<string[]> {
+  const url = joinUrl(resolverBase, 'v1/secrets/transform');
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${jwt}`,
+        'X-AS-Workspace-ID': workspaceId,
+      },
+      body: JSON.stringify({ op, values }),
+      signal: timeoutSignal(timeoutMs),
+      redirect: 'manual',
+    });
+  } catch (e) {
+    throw new ApiError(0, `network error contacting cloud resolver: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  rejectRedirect(res.status);
+  const text = await readCapped(res, 4 * 1024 * 1024);
+  if (res.status < 200 || res.status >= 300) {
+    throw new ApiError(res.status, decodeError(res.status, text));
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new ApiError(res.status, 'cloud resolver returned non-JSON transform response');
+  }
+  const m = json as Record<string, unknown>;
+  if (m['op'] !== op || !Array.isArray(m['values']) || m['values'].length !== values.length) {
+    throw new ApiError(res.status, 'cloud resolver returned an incomplete transform response');
+  }
+  const out = m['values'];
+  if (!out.every((v) => typeof v === 'string')) {
+    throw new ApiError(res.status, 'cloud resolver transform response contained non-string values');
+  }
+  return out as string[];
+}
+
 /** Cloud resolver liveness (public /healthz). Null body on failure. */
 export async function cloudHealth(resolverBase: string, timeoutMs = 5000): Promise<unknown | null> {
   try {

@@ -86,6 +86,11 @@ export async function authStatus(call: CallCtx, _args: AuthStatusArgs): Promise<
     identities,
     oauth: session.oauth ? { linked: true } : { linked: false },
     workspace_key: { present: call.creds.workspaceKey !== null },
+    secret_crypto: call.creds.workspaceKey
+      ? 'local workspace key'
+      : call.mode.mode === 'cloud'
+        ? 'cloud resolver'
+        : 'unavailable',
     control_plane: call.server.url,
     cloud_resolver: resolverBaseUrl(),
     context: {

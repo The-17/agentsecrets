@@ -13,11 +13,10 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { CallCtx } from '../resolver/index.js';
-import { callControl } from '../resolver/index.js';
+import { callControl, secretCrypto } from '../resolver/index.js';
 import { fail, type ToolResult } from '../resolver/types.js';
 import { dispatch, withContext } from './common.js';
-import { needJwt, needWorkspaceKey } from '../resolver/guards.js';
-import { encryptSecret, decryptSecret } from '../crypto.js';
+import { needJwt } from '../resolver/guards.js';
 import { envPathFor, readDotenv, writeDotenv, deleteDotenvKey } from '../dotenv.js';
 import { recordSecretCount } from '../telemetry.js';
 import { loadProjectConfig, saveProjectConfig } from '../auth/cliFiles.js';
@@ -30,6 +29,24 @@ function generateRandomValue(byteLength: number): string {
 
 function cryptoRandomId(): string {
   return randomUUID();
+}
+
+/** Decrypt a batch, skipping individual unreadable values like pull/diff did. */
+async function decryptEach(call: CallCtx, values: string[]): Promise<(string | null)[]> {
+  const crypto = secretCrypto(call);
+  try {
+    return await crypto.decryptMany(values);
+  } catch {
+    const out: (string | null)[] = [];
+    for (const v of values) {
+      try {
+        out.push((await crypto.decryptMany([v]))[0] ?? null);
+      } catch {
+        out.push(null);
+      }
+    }
+    return out;
+  }
 }
 
 /** Run a command and return its stdout as the new secret value (never logged). */
@@ -150,10 +167,10 @@ export async function secretsList(call: CallCtx, args: SecretsListArgs): Promise
 export async function secretsSet(call: CallCtx, args: SecretsSetArgs): Promise<ToolResult> {
   return dispatch(call, 'secrets.set', { ...args }, async () => {
     needJwt(call.creds);
-    const key = needWorkspaceKey(call.creds, 'secrets_set');
     const { projectId } = needProject(call);
     const env = args.environment ?? call.ctx.env.name;
-    const encrypted = encryptSecret(args.value, key);
+    const encrypted = (await secretCrypto(call).encryptMany([args.value]))[0];
+    if (!encrypted) throw new Error('Cloud resolver returned no ciphertext for the secret');
     await callControl(call).post('secrets.create', {
       project_id: projectId,
       environment: env,
@@ -181,25 +198,20 @@ export async function secretsDelete(call: CallCtx, args: SecretsDeleteArgs): Pro
 export async function secretsPull(call: CallCtx, args: SecretsPullArgs): Promise<ToolResult> {
   return dispatch(call, 'secrets.pull', { ...args }, async () => {
     needJwt(call.creds);
-    const wsKey = needWorkspaceKey(call.creds, 'secrets_pull');
     const { projectId } = needProject(call);
     const env = args.environment ?? call.ctx.env.name;
     const data = (await callControl(call).get('secrets.list', { project_id: projectId }, { environment: env })) as {
       secrets?: Array<{ key: string; value?: string }>;
     };
+    const present = (data.secrets ?? []).filter((s) => Boolean(s.value));
+    const plainValues = await decryptEach(call, present.map((s) => s.value as string));
     const plain: Record<string, string> = {};
-    let skipped = 0;
-    for (const s of data.secrets ?? []) {
-      if (!s.value) {
-        skipped++;
-        continue;
-      }
-      try {
-        plain[s.key] = decryptSecret(s.value, wsKey);
-      } catch {
-        skipped++;
-      }
-    }
+    let skipped = (data.secrets ?? []).length - present.length;
+    present.forEach((s, i) => {
+      const v = plainValues[i];
+      if (v != null) plain[s.key] = v;
+      else skipped++;
+    });
     const file = envPathFor(call.dir, env);
     writeDotenv(file, plain);
     recordSecretCount(Object.keys(plain).length);
@@ -221,7 +233,6 @@ export async function secretsPull(call: CallCtx, args: SecretsPullArgs): Promise
 export async function secretsPush(call: CallCtx, args: SecretsPushArgs): Promise<ToolResult> {
   return dispatch(call, 'secrets.push', { ...args }, async () => {
     needJwt(call.creds);
-    const wsKey = needWorkspaceKey(call.creds, 'secrets_push');
     const { projectId } = needProject(call);
     const env = call.ctx.env.name;
     const file = envPathFor(call.dir, env);
@@ -230,8 +241,9 @@ export async function secretsPush(call: CallCtx, args: SecretsPushArgs): Promise
     if (names.length === 0) {
       return withContext(call, { status: 'success', environment: env, pushed: 0, note: `No keys in ${file}.` });
     }
+    const encrypted = await secretCrypto(call).encryptMany(names.map((k) => local[k] ?? ''));
     const apiSet: Record<string, string> = {};
-    for (const [k, v] of Object.entries(local)) apiSet[k] = encryptSecret(v, wsKey);
+    names.forEach((k, i) => { apiSet[k] = encrypted[i] ?? ''; });
     await callControl(call).post('secrets.create', { project_id: projectId, environment: env, secrets: apiSet });
     recordSecretCount(names.length);
     const loaded = loadProjectConfig(call.dir);
@@ -262,23 +274,19 @@ export async function secretsDiff(call: CallCtx, args: SecretsDiffArgs): Promise
     const removed = [...cloud.keys()].filter((k) => !localNames.has(k)).sort();
     const unchanged: string[] = [];
     const changed: string[] = [];
-    // Value comparison only when the workspace key is available; names only either way.
-    const wsKey = call.creds.workspaceKey;
+    // Value comparison works in both local and cloud mode (cloud delegates
+    // decryption to the resolver); names only when no context exists.
     const localVals = readDotenv(envPathFor(call.dir, env));
-    for (const k of localNames) {
-      if (!cloud.has(k)) continue;
-      if (!wsKey) {
-        unchanged.push(k);
-        continue;
-      }
-      try {
-        const cloudPlain = decryptSecret(cloud.get(k) ?? '', wsKey);
-        if (cloudPlain === (localVals[k] ?? '')) unchanged.push(k);
-        else changed.push(k);
-      } catch {
-        changed.push(k);
-      }
-    }
+    const shared = [...localNames].filter((k) => cloud.has(k));
+    const cloudPlain = await decryptEach(
+      call,
+      shared.map((k) => cloud.get(k) ?? '')
+    );
+    shared.forEach((k, i) => {
+      const cp = cloudPlain[i];
+      if (cp === (localVals[k] ?? '')) unchanged.push(k);
+      else changed.push(k);
+    });
     unchanged.sort();
     changed.sort();
     return withContext(call, {
@@ -288,7 +296,7 @@ export async function secretsDiff(call: CallCtx, args: SecretsDiffArgs): Promise
       changed,
       unchanged,
       in_sync: added.length === 0 && removed.length === 0 && changed.length === 0,
-      values_compared: wsKey !== null,
+      values_compared: true,
     });
   });
 }
@@ -315,8 +323,8 @@ export async function secretsRotate(call: CallCtx, args: SecretsRotateArgs): Pro
     }
     if (plaintext === '') throw new Error('empty value: nothing staged');
 
-    const wsKey = needWorkspaceKey(call.creds, 'secrets_rotate');
-    const encrypted = encryptSecret(plaintext, wsKey);
+    const encrypted = (await secretCrypto(call).encryptMany([plaintext]))[0];
+    if (!encrypted) throw new Error('Cloud resolver returned no ciphertext for the staged version');
     const staged = (await callControl(call).post(
       'secrets.rotate_stage',
       { ciphertext: encrypted, rotation_id: 'mcp-' + cryptoRandomId(), reason },

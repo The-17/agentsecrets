@@ -8,8 +8,9 @@ import { resolveMode } from '../mode.js';
 import { resolveCredentials } from '../auth/chain.js';
 import { resolveContext, NoContextError, type ContextInput } from '../context.js';
 import { resolveServer, resolveProxyPort, resolveEnvironment } from '../auth/cliFiles.js';
-import { controlCall } from './client.js';
+import { controlCall, cloudTransform } from './client.js';
 import { needJwt } from './guards.js';
+import { encryptSecret, decryptSecret } from '../crypto.js';
 import type { Ctx, ModeResolution, ServerTarget } from './types.js';
 
 export interface CallCtx {
@@ -89,6 +90,7 @@ export async function resolveCallCtx(input: ContextInput, cwd: string): Promise<
       creds,
       server,
       env: { name: ctx.environment, source: ctx.source },
+      workspaceId: ctx.workspaceId,
       project: ctx.projectId
         ? {
             projectId: ctx.projectId,
@@ -120,5 +122,35 @@ export function callControl(call: CallCtx) {
       controlCall(base, token, key, 'PATCH', { body, urlParams }).then((r) => r.data),
     del: (key: string, urlParams?: Record<string, string>) =>
       controlCall(base, token, key, 'DELETE', { urlParams }).then((r) => r.data),
+  };
+}
+
+export interface SecretCrypto {
+  encryptMany(values: string[]): Promise<string[]>;
+  decryptMany(values: string[]): Promise<string[]>;
+}
+
+/**
+ * DEK-AES-GCM for secret verbs. Local mode uses the workspace key from the
+ * CLI keychain; cloud mode delegates to the resolver, which holds the DEK
+ * sealed under its CEDK private key. No plaintext is ever logged.
+ */
+export function secretCrypto(call: CallCtx): SecretCrypto {
+  if (call.creds.workspaceKey) {
+    const key = call.creds.workspaceKey;
+    return {
+      encryptMany: async (values) => values.map((v) => encryptSecret(v, key)),
+      decryptMany: async (values) => values.map((v) => decryptSecret(v, key)),
+    };
+  }
+  const token = needJwt(call.creds);
+  const workspaceId = call.ctx.workspaceId || call.ctx.project?.workspaceId;
+  if (!workspaceId) {
+    throw new Error('No workspace in context. Pass {project, workspace} or call auth_use_identity.');
+  }
+  const base = call.resolverBase;
+  return {
+    encryptMany: (values) => cloudTransform(base, token, workspaceId, 'encrypt', values),
+    decryptMany: (values) => cloudTransform(base, token, workspaceId, 'decrypt', values),
   };
 }
