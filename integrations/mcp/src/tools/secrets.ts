@@ -14,6 +14,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { CallCtx } from '../resolver/index.js';
 import { callControl, secretCrypto } from '../resolver/index.js';
+import { ApiError } from '../resolver/client.js';
 import { fail, type ToolResult } from '../resolver/types.js';
 import { dispatch, withContext } from './common.js';
 import { needJwt } from '../resolver/guards.js';
@@ -31,12 +32,18 @@ function cryptoRandomId(): string {
   return randomUUID();
 }
 
+function isPerValueDecryptError(e: unknown): boolean {
+  if (!(e instanceof ApiError)) return true;
+  return e.status === 400 && e.message.includes('decryption_failed');
+}
+
 /** Decrypt a batch, skipping individual unreadable values like pull/diff did. */
 async function decryptEach(call: CallCtx, values: string[]): Promise<(string | null)[]> {
   const crypto = secretCrypto(call);
   try {
     return await crypto.decryptMany(values);
-  } catch {
+  } catch (e) {
+    if (!isPerValueDecryptError(e)) throw e;
     const out: (string | null)[] = [];
     for (const v of values) {
       try {
