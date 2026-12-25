@@ -181,8 +181,8 @@ def main():
                 binaries_by_tag[key[4]] = p
                 binaries_by_platform[key] = p
 
-    build_python_wheels(python, version, binaries_by_tag, args.outdir)
-    build_npm_packages(npm, version, binaries_by_platform, args.outdir)
+            build_python_wheels(python, version, binaries_by_tag, args.outdir)
+            build_npm_packages(npm, version, binaries_by_platform, args.outdir)
 
     log("done. artifacts in " + args.outdir)
     for f in sorted(os.listdir(args.outdir)):
