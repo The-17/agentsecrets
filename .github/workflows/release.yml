@@ -26,6 +26,12 @@ jobs:
           # go.mod requires 1.26 for the OPAQUE sidecar's bytemare/opaque.
           go-version: "1.26"
 
+      - name: Verify tagged source before publishing
+        run: |
+          go mod tidy -diff
+          go vet ./...
+          go test -count=1 ./...
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v6
         with:
