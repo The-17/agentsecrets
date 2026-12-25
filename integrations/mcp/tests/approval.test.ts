@@ -41,6 +41,17 @@ test('approvalRequest is bound to the named tool in its prompt', () => {
   }
 });
 
+test('approvalRequest warns explicitly when a shell command will execute', () => {
+  const result = approvalRequest('secrets_rotate', true) as Record<string, unknown>;
+  const requests = result['inputRequests'] as Record<string, Record<string, unknown>>;
+  const elicit = requests['confirm'] as Record<string, unknown>;
+  const params = elicit['params'] as Record<string, unknown>;
+  assert.match(String(params['message']), /Run a shell command on this device/);
+  const plain = approvalRequest('secrets_rotate') as Record<string, unknown>;
+  const plainParams = ((plain['inputRequests'] as Record<string, Record<string, unknown>>)['confirm'] as Record<string, unknown>)['params'] as Record<string, unknown>;
+  assert.ok(!String(plainParams['message']).includes('shell command'));
+});
+
 test('approvalRequest never embeds a value or a response body', () => {
   for (const tool of ['secrets_set', 'secrets_delete']) {
     const blob = JSON.stringify(approvalRequest(tool));

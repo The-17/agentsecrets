@@ -24,7 +24,10 @@ const approvalSchema = z.object({
 export type ApprovalSchema = typeof approvalSchema;
 
 /** Per-tool approval prompt. Never includes a secret value or a response body. */
-function messageFor(tool: string): string {
+function messageFor(tool: string, usesCommand = false): string {
+  if (usesCommand) {
+    return 'Run a shell command on this device to produce a new secret value? Inspect the command carefully; approving executes it with your privileges.';
+  }
   switch (tool) {
     case 'secrets_delete':
       return 'Permanently delete this secret from the project and local .env? This cannot be undone.';
@@ -50,11 +53,11 @@ function messageFor(tool: string): string {
  * the MCP client instead of running the handler. The human's answer arrives on
  * the retried call in `ctx.mcpReq.inputResponses`.
  */
-export function approvalRequest(tool: string): ReturnType<typeof inputRequired> {
+export function approvalRequest(tool: string, usesCommand = false): ReturnType<typeof inputRequired> {
   return inputRequired({
     inputRequests: {
       confirm: inputRequired.elicit({
-        message: messageFor(tool),
+        message: messageFor(tool, usesCommand),
         requestedSchema: approvalSchema,
       }),
     },

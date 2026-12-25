@@ -124,7 +124,7 @@ export function createBridgeServer(): McpServer {
           if (hasApprovalResponse(ctx)) {
             return fail(denialFor(name));
           }
-          return approvalRequest(name);
+          return approvalRequest(name, typeof args?.['command'] === 'string' && args['command'].length > 0);
         }
         const call = await resolveCallCtx(toContextInput(args ?? {}), process.cwd());
         return await handler(call, args);
