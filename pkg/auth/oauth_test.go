@@ -25,6 +25,24 @@ func setupOAuthConfig(t *testing.T) {
 	}
 }
 
+func TestOAuthCallbackPageUsesBrandAssetsAndEscapesDetail(t *testing.T) {
+	page := oauthCallbackPage("Signed in to AgentSecrets", "Return to your terminal", "Connected",
+		`<path d="M20 6 9 17l-5-5"/>`, "#007F6A")
+	if !strings.Contains(page, "data:image/png;base64,") {
+		t.Fatal("expected embedded real logomark")
+	}
+	for _, want := range []string{"Agent authorization", "helveticaNow", "border-radius:999px", "max-width:400px", "Signed in to AgentSecrets"} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("expected %q in callback page", want)
+		}
+	}
+	bad := oauthCallbackPage("Authorization failed", "<script>alert(1)</script>", "Failed",
+		`<path d="M18 6 6 18M6 6l12 12"/>`, "#BE123C")
+	if strings.Contains(bad, "<script>") || !strings.Contains(bad, "&lt;script&gt;") {
+		t.Fatal("expected escaped error detail")
+	}
+}
+
 func TestOAuthLoginRejectsUnknownProvider(t *testing.T) {
 	setupOAuthConfig(t)
 	svc := NewService(api.NewClient(func() string { return "" }))
