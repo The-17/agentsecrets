@@ -24,7 +24,7 @@ import (
 
 // skillVersion is the frontmatter version. Bump it when the contract changes,
 // so an installed copy can be compared against the binary that wrote it.
-const skillVersion = "1.0.1"
+const skillVersion = "1.1.0"
 
 // skillFrontmatter is shared by both outputs; only the shape differs (workflow
 // files use a description-only header, skills use name/description/version).
@@ -256,16 +256,25 @@ __FENCE__
 Wait for confirmation, then verify the key exists with __B__agentsecrets secrets list__B__.
 You will see the name and nothing else, which is the point.
 
-## DIAGNOSE THE LOCAL TRUST CHAIN
+## DIAGNOSE AND REPAIR THE LOCAL TRUST CHAIN
 
 __FENCE__bash
-agentsecrets doctor --check-only
+agentsecrets doctor --check-only   # read-only check
+agentsecrets doctor                # check and safely repair
 __FENCE__
 
-Checks that keychain-auth is installed, the daemon is running and current, this binary is
-authorised by path and hash, the policy grants it access, the trust store is not writable by
-others, and credentials are readable. Report findings. Do not run the repair form unless the
-human asks; it changes local state.
+__B__doctor__B__ verifies that keychain-auth is installed, the daemon is running and current, this
+binary is authorised by path and hash, the policy grants it access, the trust store is not
+writable by others, and credentials are readable. Anything it can fix safely, it fixes and
+re-checks. Authorising a binary still requires administrator rights and applies only to this
+exact binary; __B__doctor__B__ cannot grant itself access.
+
+When a command fails because the daemon is down, the binary is unauthorised, or local
+credentials cannot be reached, run __B__agentsecrets doctor__B__ first so you can get back to work,
+then retry the original read or audit step. Report what it repaired. Do not run __B__init__B__,
+__B__login__B__, __B__secrets set__B__, __B__secrets rotate__B__, or __B__secrets delete__B__ to repair access, and do not
+attempt a manual trust-store edit. If __B__doctor__B__ still reports a broken chain, stop and hand
+the remaining finding to the human.
 
 ## NAMING CONVENTION
 

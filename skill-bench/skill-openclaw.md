@@ -1,7 +1,7 @@
 ---
 name: agentsecrets
 description: Zero-knowledge credential management — operate existing credentials without ever seeing values
-version: 1.0.1
+version: 1.1.0
 tags:
   - security
   - credentials
@@ -248,16 +248,25 @@ agentsecrets secrets set KEY_NAME --from-command 'some-cli mint-key'
 Wait for confirmation, then verify the key exists with `agentsecrets secrets list`.
 You will see the name and nothing else, which is the point.
 
-## DIAGNOSE THE LOCAL TRUST CHAIN
+## DIAGNOSE AND REPAIR THE LOCAL TRUST CHAIN
 
 ```bash
-agentsecrets doctor --check-only
+agentsecrets doctor --check-only   # read-only check
+agentsecrets doctor                # check and safely repair
 ```
 
-Checks that keychain-auth is installed, the daemon is running and current, this binary is
-authorised by path and hash, the policy grants it access, the trust store is not writable by
-others, and credentials are readable. Report findings. Do not run the repair form unless the
-human asks; it changes local state.
+`doctor` verifies that keychain-auth is installed, the daemon is running and current, this
+binary is authorised by path and hash, the policy grants it access, the trust store is not
+writable by others, and credentials are readable. Anything it can fix safely, it fixes and
+re-checks. Authorising a binary still requires administrator rights and applies only to this
+exact binary; `doctor` cannot grant itself access.
+
+When a command fails because the daemon is down, the binary is unauthorised, or local
+credentials cannot be reached, run `agentsecrets doctor` first so you can get back to work,
+then retry the original read or audit step. Report what it repaired. Do not run `init`,
+`login`, `secrets set`, `secrets rotate`, or `secrets delete` to repair access, and do not
+attempt a manual trust-store edit. If `doctor` still reports a broken chain, stop and hand
+the remaining finding to the human.
 
 ## NAMING CONVENTION
 
