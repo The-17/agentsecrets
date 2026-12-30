@@ -1,7 +1,7 @@
 ---
 name: agentsecrets
 description: Zero-knowledge credential management — operate existing credentials without ever seeing values
-version: 4.0.0
+version: 1.0.0
 tags:
   - security
   - credentials

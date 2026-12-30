@@ -24,7 +24,7 @@ import (
 
 // skillVersion is the frontmatter version. Bump it when the contract changes,
 // so an installed copy can be compared against the binary that wrote it.
-const skillVersion = "4.0.0"
+const skillVersion = "1.0.0"
 
 // skillFrontmatter is shared by both outputs; only the shape differs (workflow
 // files use a description-only header, skills use name/description/version).
